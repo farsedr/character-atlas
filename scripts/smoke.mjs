@@ -18,6 +18,9 @@ let r=await post("/api/auth/register",bobCredentials);assert.equal(r.status,200)
 assert.equal((await (await call("/api/library",{},bobCookie)).json()).roles.length,0);
 r=await post("/api/auth/register",credentials,"",{"oai-authenticated-user-id":legacy});assert.equal(r.status,200);let ownerCookie=r.headers.get("set-cookie").split(";")[0];const owner=await r.json();assert.equal(owner.user.id,legacy);
 assert.match(r.headers.get("set-cookie"),/Secure; HttpOnly; SameSite=Lax/);
+// A stale browser tab still identifies A after another tab switches the shared cookie to B.
+assert.equal((await post("/api/assets",{},bobCookie,{"X-Atlas-Owner":owner.user.id})).status,401);
+assert.equal((await call("/api/library",{headers:{"X-Atlas-Owner":bob.user.id}},bobCookie)).status,200);
 assert.equal(sql.prepare("SELECT password_hash FROM atlas_users WHERE id=?").get(legacy).password_hash.includes(credentials.password),false);
 let library=await (await call("/api/library",{},ownerCookie)).json();assert.equal(library.roles.length,1);assert.equal(library.roles[0].id,"CHAR-00001");assert(!library.roles[0].tags.some(t=>t.dimension==="use"));assert(library.labels.some(t=>t.dimension==="clothing"&&t.name==="旗袍"));assert(library.labels.some(t=>t.dimension==="age"&&t.name==="儿童"));
 assert.equal((await call(library.roles[0].downloadUrl,{},bobCookie)).status,404);

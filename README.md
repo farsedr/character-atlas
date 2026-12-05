@@ -2,9 +2,9 @@
 
 ## Windows 桌面版
 
-保留现有界面，使用本地 SQLite 和原图目录；无需打开网站或额外启动连接程序。安装版和免安装版输出到 `release/desktop`。本地账号与网站账号独立，原云端素材不会自动迁移。
+桌面版和网页使用同一个云端素材库。使用原网页账号登录，上传后点「保存」即可在两端查看。Windows 安装版和便携版输出到 `release/desktop-cloud-only`。
 
-`npm run desktop` 启动；`npm run desktop:build` 打包；`npm run desktop:test` 验证桌面登录、文件和重启保存。详见 [桌面版使用说明](docs/DESKTOP-GUIDE.md)。
+`npm run desktop` 启动，`npm run desktop:build` 打包。先运行 `npm run build` 构建测试使用的网站，再运行 `npm run desktop:test` 验证上传和双端同步。详见[桌面版使用说明](docs/DESKTOP-GUIDE.md)。
 
 独立账号的云端图片管理应用，支持本机 Codex / Gemini、24 维视觉分析、自定义 Skill、动态子标签、自动命名与灵感集自动分组。
 
