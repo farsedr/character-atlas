@@ -87,6 +87,7 @@ async function clearBackupImport(batch, onlyInactive=false) {
 async function libraryBackupDialog(){
  modal('素材库备份','<p>完整备份包含原图、预览、名称、标签、提示词和集合关系。导入追加为独立副本，主页编号重新分配。请保存好备份文件。</p><button id="exportLibraryBackup">下载完整备份</button><label>导入备份<input type="file" id="importLibraryBackup" accept=".atlas"></label><p id="backupProgress" role="status"></p><p id="backupError" class="error"></p>');
  const input=$('#importLibraryBackup'),progress=$('#backupProgress'),errorBox=$('#backupError'),close=$('#closeModal');
+ globalThis.showBaiduStorageRequirement?.(input.closest('label'),'backup');
  $('#exportLibraryBackup').onclick=()=>{const a=document.createElement('a');a.href='/api/library/backup';a.download='atlas-library.atlas';a.click()};
  api('/api/library/backup?pending=1').then(({pending})=>{
   if(!pending?.length || !input.isConnected) return;

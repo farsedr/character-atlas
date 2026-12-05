@@ -23,3 +23,9 @@ export const backupImports = sqliteTable("atlas_backup_imports", {
  ownerId:text("owner_id").notNull(), batch:text("batch").notNull(), state:text("state").notNull().default("receiving"),
  imported:integer("imported").notNull().default(0), updatedAt:integer("updated_at").notNull()
 }, t=>[primaryKey({columns:[t.ownerId,t.batch]})]);
+
+export const baiduObjects = sqliteTable("atlas_baidu_objects", {
+ ownerId:text("owner_id").notNull(), objectKey:text("object_key").notNull(), baiduUk:text("baidu_uk").notNull(),
+ remotePath:text("remote_path").notNull(), fsId:text("fs_id").notNull().default(""), size:integer("size").notNull(),
+ mime:text("mime").notNull(), md5:text("md5").notNull(), createdAt:integer("created_at").notNull()
+}, t=>[primaryKey({columns:[t.ownerId,t.objectKey]}),index("atlas_baidu_objects_age").on(t.ownerId,t.createdAt)]);

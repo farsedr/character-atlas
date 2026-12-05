@@ -8,10 +8,22 @@ const baiduConnection=(env,owner)=>query(env,"SELECT * FROM atlas_baidu_connecti
 const baiduContext=owner=>"baidu-v1:"+owner;
 function baiduRedirect(origin,result){return new Response(null,{status:303,headers:{Location:origin+"/?baidu="+result,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}})}
 async function baiduJSON(url,options={}){
- let r;try{r=await fetch(url,{...options,redirect:"manual",signal:AbortSignal.timeout(12000)})}catch{throw new HttpError(502,"百度网盘连接超时或网络不可用，请稍后重试")}
+ let r;try{r=await fetch(url,{...options,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(12000)})}catch{throw new HttpError(502,"百度网盘连接超时或网络不可用，请稍后重试")}
  if(!r.ok)throw new HttpError(r.status===429?429:502,"百度网盘暂时不可用（HTTP "+r.status+"）");
- let data;try{data=await r.json()}catch{throw new HttpError(502,"百度网盘返回格式异常")}
+ let data;try{
+  data=JSON.parse(await r.text(),(key,value,context)=>{
+   if((key==="fs_id"||key==="uk")&&typeof value==="number"&&!Number.isSafeInteger(value)){
+    if(!/^\d{1,20}$/.test(context?.source||""))throw new Error("Invalid Baidu integer ID");
+    return context.source;
+   }
+   return value;
+  });
+ }catch{throw new HttpError(502,"百度网盘返回格式异常")}
  if(data.error||data.errno&&Number(data.errno)!==0){const code=String(data.errno||data.error);const e=new HttpError(502,["110","111","-6","invalid_grant","expired_token","invalid_token"].includes(code)?"百度授权失效，请重新连接":code==="31066"?"百度网盘文件不存在":"百度网盘操作失败（代码 "+code.replace(/[^a-zA-Z0-9_-]/g,"").slice(0,50)+"），请检查权限、容量或稍后重试");e.baiduCode=code;throw e}return data;
+}
+function baiduFileId(id){
+ if(typeof id==="number"&&!Number.isSafeInteger(id))return "";
+ const value=String(id??"");return /^[1-9]\d{0,19}$/.test(value)?value:"";
 }
 async function baiduExchange(env,params){return baiduJSON("https://openapi.baidu.com/oauth/2.0/token",{method:"POST",body:new URLSearchParams({...params,client_id:env.BAIDU_CLIENT_ID,client_secret:env.BAIDU_CLIENT_SECRET})})}
 function baiduTokens(data,previous={}){if(typeof data.access_token!=="string"||!data.access_token||!Number.isFinite(Number(data.expires_in))||Number(data.expires_in)<=0)throw new HttpError(502,"百度授权凭证无效");const refresh=data.refresh_token||previous.refresh_token;if(typeof refresh!=="string"||!refresh)throw new HttpError(502,"百度未返回持续授权凭证，请检查应用授权权限");return {access_token:data.access_token,refresh_token:refresh}}
@@ -29,8 +41,8 @@ async function baiduAccess(env,owner){
  })().finally(()=>baiduRefreshes.delete(k)));
  await baiduRefreshes.get(k);const current=await baiduConnection(env,owner);if(!current||current.id!==c.id||current.status!=="connected")throw new HttpError(409,"连接已变化，请重新连接");secret=JSON.parse(await unseal(env,current.token_cipher,baiduContext(owner)));return {connection:current,access:secret.access_token};
 }
-async function baiduAPI(env,owner,path,params={},body){
- const {access,connection}=await baiduAccess(env,owner),u=new URL("https://pan.baidu.com/"+(path.startsWith("api/")?path:"rest/2.0/"+path));for(const [k,v]of Object.entries({...params,access_token:access}))u.searchParams.set(k,String(v));
+async function baiduAPI(env,owner,path,params={},body,authorization){
+ const {access,connection}=authorization||await baiduAccess(env,owner),u=new URL("https://pan.baidu.com/"+(path.startsWith("api/")?path:"rest/2.0/"+path));for(const [k,v]of Object.entries({...params,access_token:access}))u.searchParams.set(k,String(v));
  try{return await baiduJSON(u.href,body?{method:"POST",body:new URLSearchParams(body)}:{})}catch(e){if(["110","111","-6"].includes(e.baiduCode)){await query(env,"UPDATE atlas_baidu_connections SET status='reconnect' WHERE owner_id=? AND id=?",owner,connection.id).run()}throw e}
 }
 async function baiduCallback(request,env,url){
@@ -49,7 +61,12 @@ async function baiduCallback(request,env,url){
  }catch{return baiduRedirect(cfg.origin,"failed")}
 }
 async function baiduStatus(env,owner,taskId=""){
- const c=await baiduConnection(env,owner),stats=await query(env,"SELECT status,COUNT(*) AS n FROM atlas_baidu_backups WHERE owner_id=? GROUP BY status",owner).all();
+ const c=await baiduConnection(env,owner);
+ if(env.BAIDU_PRIMARY){
+  const cfg=baiduSettings(env);
+  return {primaryStorage:"baidu",configured:!!cfg,callback:cfg?.callback||null,connection:c&&c.status!=="disconnected"?{name:c.display_name,status:c.status,autoBackup:false,updatedAt:c.updated_at}:null,counts:{},tasks:[],taskId:"",taskCounts:{},recent:[]};
+ }
+ const stats=await query(env,"SELECT status,COUNT(*) AS n FROM atlas_baidu_backups WHERE owner_id=? GROUP BY status",owner).all();
  const grouped=await query(env,"SELECT task_id,status,COUNT(*) AS n,MIN(task_created_at) AS created_at FROM atlas_baidu_backups WHERE owner_id=? AND task_id<>'' GROUP BY task_id,status",owner).all(),tasks=[];
  for(const row of grouped.results){let task=tasks.find(t=>t.id===row.task_id);if(!task){task={id:row.task_id,createdAt:row.created_at,counts:{pending:0,done:0,failed:0}};tasks.push(task)}task.counts[row.status]=row.n}
  tasks.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
@@ -86,8 +103,8 @@ async function baiduStep(env,owner){
    const u=new URL("https://d.pcs.baidu.com/rest/2.0/pcs/superfile2");for(const[k,v]of Object.entries({method:"upload",type:"tmpfile",access_token:auth.access,path:job.remote_path,uploadid:job.upload_id,partseq:part}))u.searchParams.set(k,String(v));const form=new FormData();form.append("file",new Blob([bytes]),"part");const result=await baiduJSON(u.href,{method:"POST",body:form});if(result.md5!==blocks[part])throw new HttpError(502,"百度分片校验失败");await write({next_part:job.next_part+1});
   }else{
    let file;if(job.upload_id==="rapid"){const listing=await baiduAPI(env,owner,"xpan/file",{method:"search",dir:baiduSettings(env).folder,key:row.id,recursion:0,page:1,num:10});file=listing.list?.find(f=>f.path===job.remote_path)}else file=await baiduAPI(env,owner,"xpan/file",{method:"create"},{path:job.remote_path,size:String(row.size),isdir:"0",rtype:"2",uploadid:job.upload_id,block_list:job.block_list});
-   if(!Number.isSafeInteger(Number(file?.fs_id))||Number(file.fs_id)<=0||Number(file.size)!==row.size||file.path!==job.remote_path)throw new HttpError(502,"百度原图校验失败，暂不标记备份完成");
-   const meta=await baiduAPI(env,owner,"xpan/multimedia",{method:"filemetas",fsids:JSON.stringify([Number(file.fs_id)])}),verified=meta.list?.find(f=>Number(f.fs_id)===Number(file.fs_id));if(!verified||Number(verified.size)!==row.size||verified.path!==job.remote_path)throw new HttpError(502,"百度文件信息校验失败");
+   if(!baiduFileId(file?.fs_id)||Number(file.size)!==row.size||file.path!==job.remote_path)throw new HttpError(502,"百度原图校验失败，暂不标记备份完成");
+   const meta=await baiduAPI(env,owner,"xpan/multimedia",{method:"filemetas",fsids:"["+baiduFileId(file.fs_id)+"]"}),verified=meta.list?.find(f=>String(f.fs_id)===String(file.fs_id));if(!verified||Number(verified.size)!==row.size||verified.path!==job.remote_path)throw new HttpError(502,"百度文件信息校验失败");
    await write({status:"done",fs_id:String(file.fs_id),error:""});
   }
   return {worked:true};
@@ -97,7 +114,7 @@ async function baiduBackground(env,owner){const deadline=Date.now()+18000;try{wh
 async function baiduBackupDownload(env,owner,identity){
  const row=await query(env,"SELECT a.*,b.fs_id,b.remote_path,b.connection_id FROM atlas_assets a JOIN atlas_baidu_backups b ON b.asset_id=a.id AND b.owner_id=a.owner_id WHERE a.id=? AND a.owner_id=? AND b.status='done'",identity,owner).first();if(!row)throw new HttpError(404,"此素材尚未完成百度备份");
  const {connection,access}=await baiduAccess(env,owner);if(connection.id!==row.connection_id)throw new HttpError(409,"备份所属连接已变化");
- const meta=await baiduAPI(env,owner,"xpan/multimedia",{method:"filemetas",fsids:JSON.stringify([Number(row.fs_id)]),dlink:1}),file=meta.list?.find(f=>String(f.fs_id)===row.fs_id);if(!file||Number(file.size)!==row.size||file.path!==row.remote_path)throw new HttpError(502,"百度备份文件已变化或不存在");
+ const meta=await baiduAPI(env,owner,"xpan/multimedia",{method:"filemetas",fsids:"["+baiduFileId(row.fs_id)+"]",dlink:1}),file=meta.list?.find(f=>String(f.fs_id)===row.fs_id);if(!file||Number(file.size)!==row.size||file.path!==row.remote_path)throw new HttpError(502,"百度备份文件已变化或不存在");
  const safe=value=>{let u;try{u=new URL(value)}catch{throw new HttpError(502,"百度下载地址无效")}if(u.protocol!=="https:"||u.username||u.password||u.port&&u.port!=="443"||!/(^|\.)(pcs\.baidu\.com|baidupcs\.com)$/.test(u.hostname))throw new HttpError(502,"百度下载地址不在允许范围");return u};
  let u=safe(file.dlink);u.searchParams.set("access_token",access);let response;
  for(let i=0;i<5;i++){try{response=await fetch(u.href,{headers:{"User-Agent":"pan.baidu.com"},redirect:"manual",signal:AbortSignal.timeout(15000)})}catch{throw new HttpError(502,"百度下载连接失败")}if(response.status>=300&&response.status<400){await response.body?.cancel();u=safe(new URL(response.headers.get("location")||"",u).href);continue}break}
@@ -110,9 +127,15 @@ async function baiduRoutes(request,env,url,owner){
   const cfg=baiduSettings(env);if(!cfg)throw new HttpError(503,"等待网站管理员配置百度网盘应用，请查看申请教程");if(url.origin!==cfg.origin)throw new HttpError(400,"请从正式网站连接百度网盘");
   await query(env,"DELETE FROM atlas_baidu_oauth WHERE expires_at<? OR owner_id=?",Date.now(),owner).run();const state=token();await query(env,"INSERT INTO atlas_baidu_oauth (state_hash,owner_id,expires_at) VALUES (?,?,?)",await hash(state),owner,Date.now()+600000).run();const u=new URL("https://openapi.baidu.com/oauth/2.0/authorize");for(const[k,v]of Object.entries({response_type:"code",client_id:env.BAIDU_CLIENT_ID,redirect_uri:cfg.callback,scope:"basic,netdisk",state}))u.searchParams.set(k,v);return json({url:u.href});
  }
+ if(env.BAIDU_PRIMARY&&action===""&&request.method==="DELETE"){
+  // Pause access while preserving the original drive binding, credentials and all file references.
+  await query(env,"UPDATE atlas_baidu_connections SET status='disconnected',updated_at=? WHERE owner_id=?",new Date().toISOString(),owner).run();
+  return json({ok:true});
+ }
  if(action===""&&request.method==="DELETE"){
   await getDb(env).batch([query(env,"DELETE FROM atlas_baidu_oauth WHERE owner_id=?",owner),query(env,"DELETE FROM atlas_baidu_backups WHERE owner_id=?",owner),query(env,"DELETE FROM atlas_baidu_connections WHERE owner_id=?",owner)]);return json({ok:true});
  }
+ if(env.BAIDU_PRIMARY&&action!=="/check")throw new HttpError(409,"本站素材已直接存入百度网盘，无需另外执行备份");
  if(action==="/preferences"&&request.method==="PUT"){
   const b=await request.json();if(typeof b.autoBackup!=="boolean")throw new HttpError(400,"请选择备份设置");await baiduAccess(env,owner);await query(env,"UPDATE atlas_baidu_connections SET auto_backup=? WHERE owner_id=?",b.autoBackup?1:0,owner).run();return json(await baiduStatus(env,owner));
  }

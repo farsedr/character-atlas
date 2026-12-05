@@ -25,7 +25,7 @@ async function finishCollectionSave(env,owner,b,committed,main,ctx){
  const root=await query(env,'SELECT * FROM atlas_assets WHERE id=? AND owner_id=?',main.id,owner).first();let backupQueued=false,backupError='';
  const tags=[...new Map(committed.flatMap(row=>JSON.parse(row.body).tags||[]).map(t=>[t.dimension+":"+normalize(t.name),t])).values()];
  try{await persistLabels(env,tags,owner)}catch{backupError="集合已保存，标签登记待重试；请再次保存本批次"}
- try{const connection=await baiduConnection(env,owner);if(connection?.status==='connected'){await enqueueBaiduBatch(env,owner,b.batch);backupQueued=true;ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{backupError='集合已保存，网盘备份启动失败，请在云盘连接中重试'}
+ try{const connection=!env.BAIDU_PRIMARY&&await baiduConnection(env,owner);if(connection?.status==='connected'){await enqueueBaiduBatch(env,owner,b.batch);backupQueued=true;ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{backupError='集合已保存，网盘备份启动失败，请在云盘连接中重试'}
  await query(env,"UPDATE atlas_assets SET body=json_set(body,'$.postSavePending',?) WHERE id=? AND owner_id=?",backupError?b.batch:'',main.id,owner).run();
  return json({saved:committed.length,roles:committed.map(bodyRole),main:bodyRole(root),backupQueued,backupError});
 }

@@ -22,5 +22,5 @@
 
 完整说明：docs/USER-GUIDE.md
 
-在线指引：https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site/connection-guide.html
+在线指引：https://atlas.wqlwoaiwo.workers.dev/connection-guide.html
 新版连接包支持最多同时分析5张图片，网页默认3张、可选1至5张，每张使用独立临时目录。失败显示原因，手动重试，不自动升级模型。更新时关闭旧程序，解压新版并重新启动，在网站重新配对。

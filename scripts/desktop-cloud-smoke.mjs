@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), '..');
-const cloud = 'https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site';
+const cloud = 'https://atlas.wqlwoaiwo.workers.dev';
 const desktopPackage = process.env.ATLAS_CLOUD_APP_ROOT || root;
 const worker = pathToFileURL(path.resolve(process.env.ATLAS_CLOUD_TEST_WORKER || path.join(root, 'dist/server/index.js'))).href;
 

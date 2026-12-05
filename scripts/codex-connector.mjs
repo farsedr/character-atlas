@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import {spawn} from "node:child_process";
 import {discoverCli,GEMINI_MODELS,geminiArguments,geminiSettings,geminiPolicy,cliStatus} from "./local-models.mjs";
 import {fileURLToPath} from "node:url";
-export const MODEL="gpt-6-luna",PORT=4379,ORIGIN="https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site";
+export const MODEL="gpt-6-luna",PORT=4379,ORIGIN="https://atlas.wqlwoaiwo.workers.dev";
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 
 export const EFFORTS=["low","medium","high","xhigh","max"];
@@ -67,7 +67,7 @@ export async function run(image,exe,options={model:MODEL,reasoning:"low"},custom
   await fs.rm(absolute,{recursive:true,force:true,maxRetries:3,retryDelay:150}).catch(()=>{});
  }
 }
-export function createConnector({token,analyze,port=PORT,getModels=loadModels,origins=[ORIGIN]}){
+export function createConnector({token,analyze,port=PORT,getModels=loadModels,origins=[ORIGIN,"https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site"]}){
  let active=0;const maxConcurrent=5;
  const send=(r,status,data,headers={})=>{r.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...headers});r.end(JSON.stringify(data))};
  const server=http.createServer(async(req,res)=>{

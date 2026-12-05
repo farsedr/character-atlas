@@ -1,0 +1,13 @@
+{
+  "name": "atlas",
+  "main": "worker/cloudflare.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "build": { "command": "npm run build" },
+  "secrets": { "required": ["AI_CONFIG_KEY", "BAIDU_CLIENT_ID", "BAIDU_CLIENT_SECRET", "BAIDU_APP_FOLDER", "BAIDU_SITE_ORIGIN"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "atlas-db", "database_id": "43a2c936-f901-45cb-8c7c-da3518893fed", "migrations_dir": "drizzle" }
+  ]
+}

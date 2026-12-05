@@ -93,7 +93,7 @@ async function uploadBatch(request,env,owner,ctx){
  }
  const committed=all.filter(r=>!JSON.parse(r.body).uploadDraft).concat(saved);let backupQueued=false,backupError="";
  for(const row of committed)await persistLabels(env,JSON.parse(row.body).tags||[],owner);
- try{const connection=await baiduConnection(env,owner);if(connection?.status==="connected"){for(const row of committed)await enqueueBaidu(env,owner,row.id);backupQueued=true;ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{backupError="素材已保存，网盘备份启动失败；请在云盘连接中重试备份"}
+ try{const connection=!env.BAIDU_PRIMARY&&await baiduConnection(env,owner);if(connection?.status==="connected"){for(const row of committed)await enqueueBaidu(env,owner,row.id);backupQueued=true;ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{backupError="素材已保存，网盘备份启动失败；请在云盘连接中重试备份"}
  return json({saved:committed.length,roles:committed.map(bodyRole),backupQueued,backupError});
 }
 // A receipt belongs to one user's batch and one selection, even when identical images are allowed.
@@ -105,6 +105,7 @@ function uploadReceiptResponse(row, contentHash) {
  return json({role:bodyRole(row)});
 }
 async function upload(request,env,owner,ctx){
+ if(env.BAIDU_PRIMARY){await env.BUCKET.authorize();ctx?.waitUntil?.(env.BUCKET.cleanInterruptedUpload().catch(()=>{}))}
  await releaseCollectionNumbers(env,owner);
  const form=await request.formData(),file=form.get("file"),preview=form.get("preview");
  const uploadBatch=String(form.get("uploadBatch")||"");if(uploadBatch&&!/^[a-zA-Z0-9-]{8,100}$/.test(uploadBatch))throw new HttpError(400,"上传批次无效");const uploadDraft=!!uploadBatch;const uploadMode=form.get("uploadMode")==="collection"?"collection":"independent";if(uploadMode==="collection"&&!uploadDraft)throw new HttpError(400,"组成集合需要上传批次");
@@ -143,7 +144,7 @@ async function upload(request,env,owner,ctx){
   if(receipt)return uploadReceiptResponse(receipt,duplicateCheck.contentHash);
   throw e;
  }
- try{const c=await baiduConnection(env,owner);if(!uploadDraft&&c?.auto_backup&&c.status==="connected"){await enqueueBaidu(env,owner,row.id);ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{/* Original upload succeeds even when backup is unavailable. */}
+ try{const c=!env.BAIDU_PRIMARY&&await baiduConnection(env,owner);if(!uploadDraft&&c?.auto_backup&&c.status==="connected"){await enqueueBaidu(env,owner,row.id);ctx?.waitUntil?.(baiduBackground(env,owner))}}catch{/* Original upload succeeds even when backup is unavailable. */}
  return json({role:bodyRole(row)},201);
 }
 async function releaseCollectionNumbers(env,owner){await query(env,"UPDATE atlas_assets SET display_number=NULL WHERE owner_id=? AND display_number IS NOT NULL AND COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>''",owner).run()}
@@ -378,7 +379,8 @@ async function handleApi(request,env,url,ctx){
  const user=await sessionUser(request,env);if(!user)throw new HttpError(401,"请登录拾光图鉴");const owner=user.id;
  const expectedOwner=request.headers.get("X-Atlas-Owner");if(expectedOwner&&expectedOwner!==owner)throw new HttpError(401,"账号已切换，请重新登录");
  if(url.pathname.startsWith("/api/storage/baidu"))return baiduRoutes(request,env,url,owner);
- await migrateLegacy(env);
+ if(env.BAIDU_PRIMARY)env={...env,BUCKET:baiduMedia(env,owner)};
+ else await migrateLegacy(env);
  if(url.pathname==='/api/assets/repair-preview'&&request.method==='POST')return repairPreview(request,env,owner);
  if(url.pathname==='/api/assets/batch-edit'&&request.method==='POST')return batchEdit(request,env,owner);
  if(url.pathname==='/api/library/health'&&request.method==='GET')return libraryHealth(env,owner,url);
@@ -431,12 +433,12 @@ async function handleApi(request,env,url,ctx){
  const b=await request.json();if(b.deleteBaiduBackup!==undefined&&typeof b.deleteBaiduBackup!=="boolean")throw new HttpError(400,"网盘删除选项无效");if(!Array.isArray(b.items)||!b.items.length||b.items.length>25)throw new HttpError(400,"一次请选择1至25份素材");for(const i of b.items)if(typeof i.identity!=="string"||!Number.isInteger(i.revision))throw new HttpError(400,"删除参数无效");let deleted=0,failed=0;const errors=[];
  const removed=new Set();
  async function purgeItem(i){const row=await query(env,"UPDATE atlas_assets SET body=json_set(body,'$.purgePending',1),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL RETURNING *",i.identity,owner,i.revision).first();if(!row)return false;let localStarted=false;try{
-  if(b.deleteBaiduBackup)await deleteBaiduBackup(env,owner,row);
+  if(!env.BAIDU_PRIMARY&&b.deleteBaiduBackup)await deleteBaiduBackup(env,owner,row);
   const children=(await query(env,"SELECT * FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",owner,row.id).all()).results;
   for(const child of children){if(!child.deleted_at){await query(env,"UPDATE atlas_assets SET deleted_at=?,revision=revision+1 WHERE id=? AND owner_id=? AND revision=?",new Date().toISOString(),child.id,owner,child.revision).run();child.revision++}if(!await purgeItem({identity:child.id,revision:child.revision}))throw new HttpError(409,"集合清理未完成，请重试")}
   if((await query(env,"SELECT id FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",owner,row.id).first()))throw new HttpError(409,"集合已变化，请重试");
   localStarted=true;for(const key of new Set(assetObjectKeys(row)))await bucket(env).delete(key);
-  await query(env,"DELETE FROM atlas_baidu_backups WHERE asset_id=? AND owner_id=?",row.id,owner).run();const r=await query(env,"DELETE FROM atlas_assets WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL",row.id,owner,row.revision).run();if(r.meta?.changes)removed.add(row.id);return !!r.meta?.changes;
+  if(!env.BAIDU_PRIMARY)await query(env,"DELETE FROM atlas_baidu_backups WHERE asset_id=? AND owner_id=?",row.id,owner).run();const r=await query(env,"DELETE FROM atlas_assets WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL",row.id,owner,row.revision).run();if(r.meta?.changes)removed.add(row.id);return !!r.meta?.changes;
  }catch(e){failed++;const message=e instanceof HttpError?e.message:"删除失败，请重新选择重试";errors.push({identity:row.id,error:message});await query(env,"UPDATE atlas_assets SET body=json_set("+(localStarted?"body":"json_remove(body,'$.purgePending')")+",'$.purgeError',?),revision=revision+1 WHERE id=? AND owner_id=? AND revision=?",message,row.id,owner,row.revision).run();await query(env,"UPDATE atlas_baidu_backups SET error=?,updated_at=? WHERE asset_id=? AND owner_id=?",message,new Date().toISOString(),row.id,owner).run();return false}}
  for(const i of b.items)await purgeItem(i);
  deleted=b.items.filter(i=>removed.has(i.identity)).length;
@@ -471,8 +473,8 @@ async function handleApi(request,env,url,ctx){
   if(["preview","download"].includes(match[2])&&request.method==="GET"){
    const original=match[2]==="download",thumbnail=!original&&url.searchParams.get("size")==="thumb"&&JSON.parse(row.body).hasThumbnail,key=original?row.original_key:row.preview_key+(thumbnail?".thumb":""),etag='"'+await hash(owner+'|'+row.id+'|'+key+'|'+row.revision)+'"';
    // Always authenticate and resolve the owned row before validating a private cache entry.
-   const headers={"Content-Type":original?row.mime:"image/jpeg","X-Content-Type-Options":"nosniff","Cache-Control":original?"no-store":"private, no-cache",...(!original?{ETag:etag,Vary:"Cookie"}:{"Content-Disposition":"attachment; filename=\"image\"; filename*=UTF-8''"+encodeURIComponent(downloadName(row))})};
-   if(!original&&request.headers.get("If-None-Match")===etag)return new Response(null,{status:304,headers});
+   const headers={"Content-Type":original?row.mime:"image/jpeg","X-Content-Type-Options":"nosniff","Cache-Control":env.BAIDU_PRIMARY?"private, no-store":original?"no-store":"private, no-cache",...(env.BAIDU_PRIMARY?{"Cloudflare-CDN-Cache-Control":"no-store"}:{}),...(!original?{ETag:etag,Vary:"Cookie"}:{"Content-Disposition":"attachment; filename=\"image\"; filename*=UTF-8''"+encodeURIComponent(downloadName(row))})};
+   if(!original&&!env.BAIDU_PRIMARY&&request.headers.get("If-None-Match")===etag)return new Response(null,{status:304,headers});
    const object=await bucket(env).get(key)||(thumbnail?await bucket(env).get(row.preview_key):null);if(!object)throw new HttpError(404,"图片文件不存在");
    return new Response(object.body,{headers});
   }

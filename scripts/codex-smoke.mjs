@@ -7,6 +7,12 @@ const server=createConnector({token,port,getModels:async()=>models,analyze:async
 await new Promise(resolve=>server.listen(port,"127.0.0.1",resolve));
 const url="http://127.0.0.1:"+port,headers={Origin:ORIGIN,"X-Atlas-Token":token};
 try{
+ assert.equal(ORIGIN,"https://atlas.wqlwoaiwo.workers.dev");
+ const legacyOrigin="https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site";
+ const legacyPreflight=await fetch(url+"/analyze",{method:"OPTIONS",headers:{Origin:legacyOrigin}});
+ assert.equal(legacyPreflight.status,204);
+ assert.equal(legacyPreflight.headers.get("access-control-allow-origin"),legacyOrigin);
+ assert.equal((await fetch(url+"/analyze",{method:"OPTIONS",headers:{Origin:"https://other.wqlwoaiwo.workers.dev"}})).status,403);
  assert.equal((await fetch(url+"/health")).status,403);
  assert.equal((await fetch(url+"/health",{headers:{...headers,Origin:"https://evil.example"}})).status,403);
  assert.equal((await fetch(url+"/health",{headers:{...headers,"X-Atlas-Token":"wrong"}})).status,401);

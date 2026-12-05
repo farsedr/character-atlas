@@ -6,3 +6,7 @@ node_modules/
 release/
 *.tar
 test-output/
+
+.wrangler/
+.dev.vars
+.dev.vars.*

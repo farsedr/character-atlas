@@ -7,7 +7,21 @@ w.setTimeout=(fn,delay)=>{scheduled.push({fn,delay});return scheduled.length};
 w.clearTimeout=id=>{if(id)scheduled[id-1]=null};
 w.api=async()=>{statusCalls++;return {configured:true,connection:{status:'connected'},counts:{pending}}};
 w.post=async()=>{stepCalls++;const next=steps.shift();if(next instanceof Error)throw next;return next||{worked:false}};
-w.eval(`const state={user:{id:'owner'}},$=s=>document.querySelector(s);`+fs.readFileSync('public/storage.js','utf8')+`;window.backupChecks={pause(){baiduStop=true},owner(id){state.user=id?{id}:null}};`);
+const appSource=fs.readFileSync('public/app.js','utf8');
+const statusStart=appSource.indexOf('let backgroundBaidu=null;');
+const statusEnd=appSource.indexOf('\n}',appSource.indexOf('async function loadBaiduStatus(',statusStart));
+assert.ok(statusStart>=0 && statusEnd>statusStart);
+w.eval(`
+ const state={user:{id:'owner'}},$=s=>document.querySelector(s);
+ let uploadSession=new AbortController();
+ ${appSource.slice(statusStart,statusEnd+2)}
+ ${fs.readFileSync('public/storage.js','utf8')}
+ window.backupChecks={
+  pause(){baiduStop=true},
+  owner(id){uploadSession.abort();backgroundBaidu=null;uploadSession=new AbortController();state.user=id?{id}:null;baiduStop=false},
+  currentStatus(){return backgroundBaidu}
+ };
+`);
 try{
  steps=[{worked:true,failed:true},{worked:true},{worked:false}];await w.resumeBaiduBackup();assert.equal(stepCalls,3);assert(!scheduled.some(Boolean));
  pending=1;steps=[{worked:false}];await w.resumeBaiduBackup();assert.equal(scheduled.filter(Boolean).at(-1).delay,65000);
@@ -17,7 +31,19 @@ try{
  // A timer belonging to a previous account cannot resume under another account.
  w.backupChecks.owner('other');await retry.fn();assert.equal(stepCalls,before);
  w.backupChecks.owner('owner');steps=[{worked:false}];await w.resumeBaiduBackup();assert(statusCalls>0);
- console.log('PASS: failed backup isolation, leased-job wakeup, network backoff, pause and account-bound recovery.');
+ // An old account's delayed status must not enqueue backups for the new one.
+ let finishOldRequest;
+ const oldSteps=stepCalls;
+ w.api=()=>new Promise(resolve=>{finishOldRequest=resolve});
+ const oldRun=w.resumeBaiduBackup();
+ w.backupChecks.owner('primary');
+ w.api=async()=>({primaryStorage:'baidu',configured:true,connection:{status:'connected'}});
+ await w.resumeBaiduBackup();
+ finishOldRequest({configured:true,connection:{status:'connected'},counts:{pending:1}});
+ await oldRun;
+ assert.equal(stepCalls,oldSteps);
+ assert.equal(w.backupChecks.currentStatus().primaryStorage,'baidu');
+ console.log('PASS: failed backup isolation, leased-job wakeup, network backoff, pause and account-bound recovery; Baidu primary storage skips the legacy queue.');
 }finally{dom.window.close()}
 
 const libraryUiSource = fs.readFileSync('public/pro-tools.js', 'utf8');

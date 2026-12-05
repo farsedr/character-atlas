@@ -1,6 +1,6 @@
 const {contextBridge,ipcRenderer}=require('electron');
 const url = new URL(location.href);
-const origin = 'https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site';
+const origin = 'https://atlas.wqlwoaiwo.workers.dev';
 if (process.isMainFrame && url.origin === origin && (url.pathname === '/' || url.pathname === '/index.html')) {
  contextBridge.exposeInMainWorld('atlasDesktop',Object.freeze({connection:()=>ipcRenderer.invoke('atlas:connection'),version:()=>ipcRenderer.invoke('atlas:version')}));
 

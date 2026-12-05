@@ -1,6 +1,6 @@
 import {dialog, shell} from 'electron';
 
-export const cloudOrigin = 'https://character-atlas-wang-20261003.wqlwoaiwo.chatgpt.site';
+export const cloudOrigin = 'https://atlas.wqlwoaiwo.workers.dev';
 
 export function isAppPage(address, origin) {
  try {
