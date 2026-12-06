@@ -156,16 +156,19 @@ function backupStream(iterator){
  }),{headers:{'Content-Type':'application/x-ndjson','Content-Disposition':'attachment; filename=atlas-library.atlas','Cache-Control':'no-store'}});
 }
 
+async function savedAssetIndex(env,owner,after) {
+ if(after.length>100)throw new HttpError(400,'素材索引游标无效');
+ const page=await query(env,'SELECT id,revision FROM atlas_assets WHERE '+savedBackupWhere+' AND id>? ORDER BY id LIMIT 200',owner,after).all();
+ return json({rows:page.results.map(row=>[row.id,row.revision])});
+}
+
 async function exportLibraryBackup(env,owner,url){
  const part=env.BAIDU_PRIMARY && url?.searchParams.get('part');
  if(part){
   const after=url.searchParams.get('after')||'';
   if(after.length>100)throw new HttpError(400,'备份游标无效');
   if(part==='header')return new Response(JSON.stringify(await backupHeader(env,owner))+'\n',{headers:{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'}});
-  if(part==='index'){
-   const page=await query(env,'SELECT id,revision FROM atlas_assets WHERE '+savedBackupWhere+' AND id>? ORDER BY id LIMIT 200',owner,after).all();
-   return json({rows:page.results.map(row=>[row.id,row.revision])});
-  }
+  if(part==='index')return savedAssetIndex(env,owner,after);
   if(part!=='record')throw new HttpError(400,'备份操作无效');
   const id=url.searchParams.get('id'),rev=url.searchParams.get('revision');
   if(!id||id.length>100||!rev||!/^\d+$/.test(rev))throw new HttpError(400,'备份记录参数无效');

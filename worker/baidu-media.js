@@ -118,7 +118,7 @@ function baiduMedia(env, owner) {
     const file = await fileMeta(row, !head);
     if (!file) return null;
     verify(row, file);
-    const meta = {size:row.size, httpMetadata:{contentType:row.mime}};
+    const meta = {size:row.size, storedMD5:row.md5, httpMetadata:{contentType:row.mime}};
     if (head) return meta;
     const range = options?.range;
     const offset = range?.offset ?? 0, length = Math.min(range?.length ?? row.size, row.size - offset);

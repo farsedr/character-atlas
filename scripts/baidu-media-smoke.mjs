@@ -43,13 +43,14 @@ function form() {
 }
 const md5=bytes=>createHash("md5").update(bytes).digest("hex");
 const pending=new Map(), files=new Map();
-let next=100, failPreview=false, loseCreateAck=false;
+let next=100, failPreview=false, loseCreateAck=false, driveWrites=0, bodyReads=0;
 const creates=new Map(), timeouts=new WeakMap(), nativeTimeout=AbortSignal.timeout;
 AbortSignal.timeout=ms=>{const signal=nativeTimeout.call(AbortSignal,ms);timeouts.set(signal,ms);return signal;};
 const nativeFetch=globalThis.fetch;
 globalThis.fetch=async(input,opts={})=>{
   const u=new URL(input), method=u.searchParams.get("method"), account=u.searchParams.get("access_token");
   assert.equal(opts.cache,"no-store");
+  if(["precreate","upload","create","filemanager"].includes(method))driveWrites++;
   if(method==="uinfo"||method==="filemetas")assert(timeouts.get(opts.signal)<=30_000);
   if(method==="precreate"||method==="create")assert(timeouts.get(opts.signal)>=60_000);
   if(u.pathname.endsWith("superfile2"))assert(timeouts.get(opts.signal)>=90_000);
@@ -88,7 +89,7 @@ globalThis.fetch=async(input,opts={})=>{
     const [path]=JSON.parse(p.get("filelist")), f=[...files.values()].find(f=>f.path===path&&f.account===account);
     assert(f);files.delete(f.id);return data({info:[{errno:0}]});
   }
-  if(u.pathname.startsWith("/blob/")){
+  if(u.pathname.startsWith("/blob/")){bodyReads++;
     const f=files.get(u.pathname.split("/").pop());assert.equal(f.account,account);
     return new Response(f.bytes,{headers:{"Content-Length":String(f.bytes.length)}});
   }
@@ -125,6 +126,35 @@ try {
   assert.deepEqual((await (await call(index,b)).json()).rows,[]);
   assert.deepEqual((await (await call(index,a)).json()).rows,[[role.identity,role.revision]]);
   assert.equal((await call(record,b)).status,409);
+  const verify="/api/library/health?verifyMedia="+role.identity+"&revision="+role.revision;
+  const mutationsBefore=[driveWrites,sql.prepare("SELECT total_changes() AS n").get().n];
+  assert.equal((await call(verify)).status,401);
+  assert.equal((await call(verify,b)).status,409);
+  const verifyIndex="/api/library/health?verifyIndex=1&after=";
+  assert.equal((await call(verifyIndex)).status,401);
+  assert.deepEqual((await (await call(verifyIndex,b)).json()).rows,[]);
+  assert.deepEqual((await (await call(verifyIndex,a)).json()).rows,[[role.identity,role.revision]]);
+  const readsBefore=bodyReads;
+  assert.equal((await call(verify.replace(/revision=\d+$/,"revision="+(role.revision+1)),a)).status,409);
+  assert.equal(bodyReads,readsBefore);
+  const verifyFiles=async()=>{
+    const r=await call(verify,a);assert.equal(r.status,200);
+    assert.match(r.headers.get("Cache-Control"),/no-store/);
+    const data=await r.json();assert.equal(data.identity,role.identity);
+    assert.equal(data.revision,role.revision);
+    return Object.fromEntries(data.files.map(file=>[file.kind,file.ok]));
+  };
+  const healthy={original:true,preview:true,thumbnail:true};
+  assert.deepEqual(await verifyFiles(),healthy);
+  const original=[...files.values()].find(file=>file.path.endsWith("-original.png"));
+  original.bytes[original.bytes.length-1]^=1;
+  try { assert.deepEqual(await verifyFiles(),{...healthy,original:false}); }
+  finally { original.bytes[original.bytes.length-1]^=1; }
+  const thumb=[...files.values()].find(file=>file.path.endsWith("-thumb.jpg"));
+  files.delete(thumb.id);
+  try { assert.deepEqual(await verifyFiles(),{...healthy,thumbnail:false}); }
+  finally { files.set(thumb.id,thumb); }
+  assert.deepEqual([driveWrites,sql.prepare("SELECT total_changes() AS n").get().n],mutationsBefore);
   assert.equal((await call("/api/storage/baidu/enqueue",a,"POST",{})).status,409);
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_baidu_backups").get().n,0);
   assert.equal((await call("/api/storage/baidu",a,"DELETE")).status,200);

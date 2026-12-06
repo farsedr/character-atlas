@@ -68,12 +68,37 @@ async function compareSimilar(base,other){
 }
 $('#healthButton').onclick=()=>healthDialog();
 async function healthDialog(){
- const run=++proRun;modal('存储信息','<p class="form-note">容量仅统计当前账号图片，不代表平台配额；数据库、历史孤立对象及其他账号不计入。检查不会自动删除或改动数据。</p><div id="healthSummary">正在读取…</div><div class="dialog-actions"><button id="scanHealth">开始检查</button><button id="stopHealth" hidden>停止检查</button><button id="healthTasks">处理草稿与失败任务</button><button id="healthRecycle">打开回收站</button></div><p id="healthProgress" role="status"></p><p id="healthError" class="error"></p><div id="healthIssues"></div>');$('#modal').dataset.kind='health';const current=()=>proRun===run&&$('#modal').open&&$('#modal').dataset.kind==='health';let stopped=false;
+ const run=++proRun,session=uploadSession,owner=state.user?.id;modal('存储信息','<p class="form-note">容量仅统计当前账号图片，不代表平台配额；数据库、历史孤立对象及其他账号不计入。检查不会自动删除或改动数据。</p><div id="healthSummary">正在读取…</div><div class="dialog-actions"><button id="scanHealth">开始检查</button><button id="verifyDriveFiles" hidden>逐张核对网盘文件</button><button id="stopHealth" hidden>停止检查</button><button id="healthTasks">处理草稿与失败任务</button><button id="healthRecycle">打开回收站</button></div><p id="driveCheckNote" class="form-note" hidden></p><p id="healthProgress" role="status"></p><p id="healthError" class="error"></p><div id="healthIssues"></div>');$('#modal').dataset.kind='health';const current=()=>session===uploadSession&&!session.signal.aborted&&state.user?.id===owner&&proRun===run&&$('#modal').open&&$('#modal').dataset.kind==='health';let stopped=false,driveRun=null,driveReady=false;
+ const verifyButton=$('#verifyDriveFiles'),driveNote=$('#driveCheckNote');
+ async function showDriveCheck(){
+  const status=backgroundBaidu||await loadBaiduStatus();
+  if(!current()||status?.primaryStorage!=='baidu')return;
+  driveReady=status.connection?.status==='connected';
+  verifyButton.hidden=false;verifyButton.disabled=!driveReady||$('#scanHealth').disabled;
+  driveNote.hidden=false;driveNote.textContent=driveReady?'逐张比对原图、预览和独立缩略图的实际大小与 MD5，包含回收站，跳过草稿。':'连接原来的百度网盘后即可逐张核对文件。';
+ }
+ showDriveCheck().catch(()=>{});
+ verifyButton.onclick=async()=>{
+  if(!driveReady||driveRun||!current())return;
+  const control=new AbortController(),stop=()=>control.abort(),dialog=$('#modal');
+  driveRun=control;session.signal.addEventListener('abort',stop,{once:true});dialog.addEventListener('close',stop,{once:true});
+  verifyButton.disabled=true;$('#scanHealth').disabled=true;$('#stopHealth').hidden=false;$('#stopHealth').disabled=false;
+  $('#healthIssues').replaceChildren();$('#healthError').textContent='';$('#healthProgress').textContent='正在读取素材清单…';
+  const labels={original:'原图',preview:'预览',thumbnail:'缩略图'};
+  function active(){control.signal.throwIfAborted();if(!current())throw new DOMException('核对已停止','AbortError');}
+  try{
+   await checkSavedDriveFiles(path=>api(path,{signal:control.signal,cache:'no-store'}),active,({checked,total,passed,failed,issues,complete})=>{
+    $('#healthProgress').textContent=(complete?'核对完成':'正在核对')+' · '+checked+' / '+total+' 张 · 原图通过 '+passed.original+' 份 · 预览通过 '+passed.preview+' 份 · 缩略图通过 '+passed.thumbnail+' 份 · 失败 '+failed+' 份';
+    for(const issue of issues){const line=document.createElement('p');line.textContent=issue.name+'（'+issue.id+'） · '+labels[issue.kind]+' · '+issue.error;$('#healthIssues').append(line);}
+   });
+  }catch(e){if(current())$('#healthError').textContent=e.name==='AbortError'?'已停止，本次核对未完成。':'本次核对未完成。'+e.message;}
+  finally{dialog.removeEventListener('close',stop);session.signal.removeEventListener('abort',stop);driveRun=null;if(current()){verifyButton.disabled=!driveReady;$('#scanHealth').disabled=false;$('#stopHealth').hidden=true;}}
+ };
  const names={main:'主素材',collections:'集合图片',drafts:'未保存草稿',recycle:'回收站'};
  function summary(rows){$('#healthSummary').innerHTML='<div class="pro-table-wrap"><table class="pro-table"><thead><tr><th>类别</th><th>数量</th><th>原图</th><th>已记录预览</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+names[r.category]+'</td><td>'+r.count+'</td><td>'+size(r.originalBytes)+'</td><td>'+size(r.previewBytes)+(r.unknownPreviews?'（'+r.unknownPreviews+' 张待检查）':'')+'</td></tr>').join('')+'</tbody></table></div>'}
  $('#healthTasks').onclick=showBackgroundTasks;$('#healthRecycle').onclick=()=>{$('#modal').close();state.view='recycle';state.selected.clear();refresh(true)};
- $('#stopHealth').onclick=()=>{stopped=true;$('#stopHealth').disabled=true};
- $('#scanHealth').onclick=async()=>{stopped=false;$('#scanHealth').disabled=true;$('#stopHealth').hidden=false;$('#stopHealth').disabled=false;$('#healthIssues').innerHTML='';let cursor='',checked=0,issues=0,original=0,previews=0;try{do{const page=await api('/api/library/health?scan=1&cursor='+encodeURIComponent(cursor));if(!current())return;summary(page.summary);checked+=page.checked;original+=page.originalBytes;previews+=page.previewBytes;issues+=page.issues.length;for(const issue of page.issues){const box=document.createElement('div');box.className='setup-step';box.innerHTML='<strong>'+esc(issue.role.name)+'</strong><p>'+esc(issue.problems.join('；'))+'</p><button type="button">查看素材</button>';box.querySelector('button').onclick=()=>details(issue.role);if(issue.problems.includes('预览丢失')&&!issue.problems.includes('原图丢失')&&!issue.role.deletedAt&&!issue.role.cancelPending){const repair=document.createElement('button');repair.type='button';repair.textContent='重建预览';repair.onclick=async()=>{repair.disabled=true;try{const original=await fetch(issue.role.downloadUrl,{credentials:'same-origin'});if(!original.ok)throw new Error('原图读取失败');const file=await preview(new File([await original.blob()],'original',{type:original.headers.get('content-type')||'image/png'})),form=new FormData();form.set('identity',issue.role.identity);form.set('revision',String(issue.role.revision));form.set('preview',file);await api('/api/assets/repair-preview',{method:'POST',body:form});repair.textContent='已重建，请重新检查'}catch(e){repair.disabled=false;toast(e.message)}};box.append(repair)}$('#healthIssues').append(box)}cursor=page.nextCursor;$('#healthProgress').textContent='已检查 '+checked+' 张 · '+issues+' 张需处理 · 可读取原图 '+size(original)+' · 预览 '+size(previews)}while(cursor&&!stopped&&current());if(current())$('#healthProgress').textContent+=' · '+(stopped?'已停止，可重新检查':'检查完成')+'（检查期间的变化以重新检查为准）'}catch(e){if(current())$('#healthError').textContent=e.message}finally{if(current()){$('#scanHealth').disabled=false;$('#stopHealth').hidden=true}}};
+ $('#stopHealth').onclick=()=>{stopped=true;driveRun?.abort();$('#stopHealth').disabled=true};
+ $('#scanHealth').onclick=async()=>{stopped=false;verifyButton.disabled=true;$('#healthError').textContent='';$('#scanHealth').disabled=true;$('#stopHealth').hidden=false;$('#stopHealth').disabled=false;$('#healthIssues').innerHTML='';let cursor='',checked=0,issues=0,original=0,previews=0;try{do{const page=await api('/api/library/health?scan=1&cursor='+encodeURIComponent(cursor));if(!current())return;summary(page.summary);checked+=page.checked;original+=page.originalBytes;previews+=page.previewBytes;issues+=page.issues.length;for(const issue of page.issues){const box=document.createElement('div');box.className='setup-step';box.innerHTML='<strong>'+esc(issue.role.name)+'</strong><p>'+esc(issue.problems.join('；'))+'</p><button type="button">查看素材</button>';box.querySelector('button').onclick=()=>details(issue.role);if(issue.problems.includes('预览丢失')&&!issue.problems.includes('原图丢失')&&!issue.role.deletedAt&&!issue.role.cancelPending){const repair=document.createElement('button');repair.type='button';repair.textContent='重建预览';repair.onclick=async()=>{repair.disabled=true;try{const original=await fetch(issue.role.downloadUrl,{credentials:'same-origin'});if(!original.ok)throw new Error('原图读取失败');const file=await preview(new File([await original.blob()],'original',{type:original.headers.get('content-type')||'image/png'})),form=new FormData();form.set('identity',issue.role.identity);form.set('revision',String(issue.role.revision));form.set('preview',file);await api('/api/assets/repair-preview',{method:'POST',body:form});repair.textContent='已重建，请重新检查'}catch(e){repair.disabled=false;toast(e.message)}};box.append(repair)}$('#healthIssues').append(box)}cursor=page.nextCursor;$('#healthProgress').textContent='已检查 '+checked+' 张 · '+issues+' 张需处理 · 可读取原图 '+size(original)+' · 预览 '+size(previews)}while(cursor&&!stopped&&current());if(current())$('#healthProgress').textContent+=' · '+(stopped?'已停止，可重新检查':'检查完成')+'（检查期间的变化以重新检查为准）'}catch(e){if(current())$('#healthError').textContent=e.message}finally{if(current()){$('#scanHealth').disabled=false;verifyButton.disabled=!driveReady;$('#stopHealth').hidden=true}}};
  try{const result=await api('/api/library/health');if(current())summary(result.summary)}catch(e){if(current())$('#healthError').textContent=e.message}
 }
 
@@ -130,18 +155,7 @@ async function downloadPagedLibraryBackup(progress, signal) {
   if(!response.ok)throw new Error(response.status===409?'导出期间素材已变化，请重新下载':'无法读取备份数据（HTTP '+response.status+'）');
   return response;
  }
- async function index() {
-  const rows=[];let after='';
-  for(;;){
-   const page=await (await request({part:'index',after})).json();
-   if(!Array.isArray(page.rows)||page.rows.length>200)throw new Error('无效的素材索引');
-   for(const row of page.rows){
-    if(!Array.isArray(row)||typeof row[0]!=='string'||row[0]<=after||!Number.isSafeInteger(row[1]))throw new Error('无效的素材索引');
-    rows.push(row);after=row[0];
-   }
-   if(page.rows.length<200)return rows;
-  }
- }
+ const index=()=>savedDriveIndex(async after=>(await request({part:'index',after})).json());
  async function write(part){if(file)await file.write(part);else blobParts.push(part)}
  const signature=async text=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))));
  try{
@@ -173,6 +187,51 @@ async function downloadPagedLibraryBackup(progress, signal) {
  }finally{if(file)await file.abort().catch(()=>{})}
 }
 
+async function savedDriveIndex(readPage) {
+  const rows=[];let after='';
+  for(;;){
+   const page=await readPage(after);
+   if(!Array.isArray(page.rows)||page.rows.length>200)throw new Error('无效的素材索引');
+   for(const row of page.rows){
+    if(!Array.isArray(row)||typeof row[0]!=='string'||row[0]<=after||!Number.isSafeInteger(row[1]))throw new Error('无效的素材索引');
+    rows.push(row);after=row[0];
+   }
+   if(page.rows.length<200)return rows;
+  }
+ }
+
+async function checkSavedDriveFiles(read,active,progress) {
+ async function request(parameters){
+  const path='/api/library/health?'+new URLSearchParams(parameters);
+  for(let attempt=0;;attempt++){
+   active();
+   try{
+    const result=await read(path);active();
+    if(attempt>=2||!result.files?.some(file=>file.retryable))return result;
+   }catch(e){active();if(attempt>=2||!temporaryBackupError(e))throw e;}
+   await new Promise(resolve=>setTimeout(resolve,750*2**attempt));
+  }
+ }
+ const index=()=>savedDriveIndex(after=>request({verifyIndex:'1',after}));
+ const rows=await index(),passed={original:0,preview:0,thumbnail:0};
+ let checked=0,failed=0;
+ function report(issues,complete=false){active();progress({checked,total:rows.length,passed,failed,issues,complete});}
+ report([]);
+ for(const [id,revision] of rows){
+  const record=await request({verifyMedia:id,revision:String(revision)}),files=record.files;
+  if(record.identity!==id||record.revision!==revision||!Array.isArray(files)||![2,3].includes(files.length)||
+   files.some((file,i)=>file?.kind!==['original','preview','thumbnail'][i]||typeof file.ok!=='boolean'))throw new Error('核对结果与素材清单不符，请重试。');
+  const issues=[];
+  for(const file of files){
+   if(file.ok)passed[file.kind]++;
+   else {failed++;issues.push({id,name:record.name,kind:file.kind,error:file.error||'读取失败'});}
+  }
+  checked++;report(issues);
+ }
+ if(JSON.stringify(await index())!==JSON.stringify(rows))throw new Error('核对期间清单或版本已变化，请重新核对。');
+ report([],true);
+}
+
 async function libraryBackupDialog(){
  modal('素材库备份','<p>完整备份包含原图、预览、名称、标签、提示词和集合关系。导入追加为独立副本，主页编号重新分配。请保存好备份文件。</p><button id="exportLibraryBackup">下载完整备份</button><label>导入备份<input type="file" id="importLibraryBackup" accept=".atlas"></label><p id="backupProgress" role="status"></p><p id="backupError" class="error"></p>');
  const input=$('#importLibraryBackup'),progress=$('#backupProgress'),errorBox=$('#backupError'),close=$('#closeModal');
@@ -200,12 +259,23 @@ async function libraryBackupDialog(){
   finally{session.signal.removeEventListener('abort',stop);cancel.remove();exportButton.disabled=false;input.disabled=false;close.disabled=false;}
  };
  const owner=state.user?.id,session=uploadSession;
- const discard=document.createElement('button'),again=document.createElement('button');
+ const discard=document.createElement('button'),again=document.createElement('button'),resume=document.createElement('button');
+ const dialog=input.closest('dialog');
+ resume.type='button';resume.textContent='继续迁移';resume.hidden=true;
  discard.textContent='放弃并清理此批暂存';again.textContent='另导入一份独立副本';
- discard.hidden=true;again.hidden=true;progress.after(discard,again);
+ discard.hidden=true;again.hidden=true;progress.after(resume,discard,again);
  let batch='',key='',running=false,abandon=false;
  const progressKey=()=>key+':'+batch+':accepted';
 
+ function releaseFile(){
+  resume.onclick=null;resume.hidden=true;
+  dialog?.removeEventListener('close',releaseFile);session.signal.removeEventListener('abort',releaseFile);
+ }
+ function offerResume(file){
+  if(!input.isConnected || (dialog&&!dialog.open) || session.signal.aborted)return;
+  resume.onclick=()=>importFile(file);resume.hidden=false;
+  dialog?.addEventListener('close',releaseFile,{once:true});session.signal.addEventListener('abort',releaseFile,{once:true});
+ }
  function showCompleted(total){
   discard.hidden=true;again.hidden=false;
   progress.textContent='已导入 '+total+' 张';errorBox.textContent='';
@@ -224,7 +294,7 @@ async function libraryBackupDialog(){
  }
  discard.onclick=async()=>{
   if(!batch||!confirm('放弃此批导入并清理其暂存文件？'))return;
-  abandon=true;discard.disabled=true;
+  releaseFile();abandon=true;discard.disabled=true;
   if(running){progress.textContent='正在等当前请求结束，随后清理此批暂存。';return}
   input.disabled=true;close.disabled=true;
   try{await discardBatch()}catch(error){errorBox.textContent=error.message+'。可继续清理此批暂存。'}
@@ -259,9 +329,10 @@ async function libraryBackupDialog(){
   }
   await clearRows(true);
  }).catch(error=>{if(input.isConnected&&owner===state.user?.id)errorBox.textContent=error.message});
- input.onchange=async()=>{
-  const file=input.files[0];if(!file||running)return;
-  running=true;abandon=false;batch='';key='';
+ input.onchange=()=>importFile(input.files[0]);
+ async function importFile(file){
+  if(!file||running||close.disabled)return;
+  releaseFile();running=true;abandon=false;batch='';key='';
   input.disabled=true;close.disabled=true;discard.hidden=true;again.hidden=true;
   discard.disabled=false;errorBox.textContent='';progress.textContent='正在核对备份文件。';
   let reader,count=0,acknowledged=0,ended=false,metadata=null,pending='';
@@ -327,13 +398,14 @@ async function libraryBackupDialog(){
    }else{
     if(batch&&error.status===400)localStorage.removeItem(progressKey());
     discard.hidden=!batch;
-    errorBox.textContent=error.message+(batch?'。此批进度已保留，重新选择同一备份文件可继续。':'');
+    if(batch)offerResume(file);
+    errorBox.textContent=error.message+(batch?'。此批进度已保留，可点「继续迁移」或重新选择同一备份文件。':'');
    }
   }finally{
    if(reader){await reader.cancel().catch(()=>{});reader.releaseLock()}
    running=false;input.disabled=false;input.value='';close.disabled=false;discard.disabled=false;
   }
- };
+ }
 }
 const backupMenuButton=document.createElement('button');backupMenuButton.type='button';backupMenuButton.className='text-button';backupMenuButton.innerHTML='<span class="sidebar-icon" aria-hidden="true">⇩</span> <span class="sidebar-label">素材库备份</span>';backupMenuButton.onclick=libraryBackupDialog;$('#healthButton')?.after(backupMenuButton);
 

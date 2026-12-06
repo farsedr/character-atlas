@@ -50,7 +50,38 @@ async function batchEdit(request,env,owner){
  try{await getDb(env).batch(statements)}catch{throw new HttpError(409,'所选素材已变化，本批未修改，请刷新重试')}
  if(tags&&b.action==='addTags')await persistLabels(env,tags,owner);return json({updated:rows.length});
 }
+async function verifyDriveMedia(env,owner,url) {
+ const id=url.searchParams.get('verifyMedia'),rev=url.searchParams.get('revision');
+ if(!id||id.length>100||!/^\d+$/.test(rev||'')||!Number.isSafeInteger(Number(rev)))throw new HttpError(400,'素材或版本无效');
+ const row=await query(env,'SELECT id,revision,body,filename,original_key,preview_key FROM atlas_assets WHERE '+savedBackupWhere+' AND id=? AND revision=?',owner,id,Number(rev)).first();
+ if(!row)throw new HttpError(409,'核对期间素材已变化，请重新核对');
+ const store=bucket(env),files=[],kinds=['original','preview','thumbnail'];
+ await store.authorize();
+ const keys=assetObjectKeys(row);
+ for(const [i,key] of keys.entries()){
+  const kind=kinds[i];
+  try{
+   const object=await store.get(key);
+   if(!object){files.push({kind,ok:false,error:'网盘文件不存在'});continue;}
+   const bytes=new Uint8Array(await object.arrayBuffer());
+   let error='';
+   if(bytes.byteLength!==object.size)error='文件大小不一致';
+   else if(!/^[0-9a-f]{32}$/i.test(object.storedMD5||''))error='缺少有效的原始 MD5';
+   else if(await mediaMD5(bytes)!==object.storedMD5.toLowerCase())error='实际文件的 MD5 不一致';
+   files.push(error?{kind,ok:false,error}:{kind,ok:true});
+  }catch(e){
+   const retryable=!(e instanceof HttpError)||[408,429,500,502,503,504].includes(e.status);
+   files.push({kind,ok:false,error:e instanceof HttpError?e.message:'读取网盘文件失败',retryable});
+  }
+ }
+ return json({identity:row.id,revision:row.revision,name:JSON.parse(row.body).name||row.filename,files});
+}
 async function libraryHealth(env,owner,url){
+ if(url.searchParams.has('verifyIndex')||url.searchParams.has('verifyMedia')){
+  if(!env.BAIDU_PRIMARY)throw new HttpError(404,'当前存储不支持网盘核对');
+  if(url.searchParams.has('verifyIndex'))return savedAssetIndex(env,owner,url.searchParams.get('after')||'');
+  return verifyDriveMedia(env,owner,url);
+ }
  const cursor=url.searchParams.get('cursor')||'';if(cursor.length>100)throw new HttpError(400,'检查游标无效');
  const summary=(await query(env,"SELECT CASE WHEN deleted_at IS NOT NULL THEN 'recycle' WHEN json_extract(body,'$.uploadDraft')=1 THEN 'drafts' WHEN COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' THEN 'collections' ELSE 'main' END category,COUNT(*) count,COALESCE(SUM(size),0) originalBytes,COALESCE(SUM(COALESCE(CAST(json_extract(body,'$.previewSize') AS INTEGER),0)+COALESCE(CAST(json_extract(body,'$.thumbnailSize') AS INTEGER),0)),0) previewBytes,SUM(CASE WHEN json_extract(body,'$.previewSize') IS NULL THEN 1 ELSE 0 END) unknownPreviews FROM atlas_assets WHERE owner_id=? GROUP BY category",owner).all()).results;
  if(!url.searchParams.has('scan'))return json({summary});

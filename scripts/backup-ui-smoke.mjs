@@ -50,7 +50,7 @@ const libraryUiSource = fs.readFileSync('public/pro-tools.js', 'utf8');
 const dialogStart = libraryUiSource.indexOf('async function clearBackupImport(');
 const dialogEnd = libraryUiSource.indexOf('const backupMenuButton=', dialogStart);
 assert.ok(dialogStart >= 0 && dialogEnd > dialogStart);
-const libraryUi = new JSDOM('<main></main>', {url:'https://local.test', runScripts:'outside-only'});
+const libraryUi = new JSDOM('<dialog open><main></main></dialog>', {url:'https://local.test', runScripts:'outside-only'});
 const ui = libraryUi.window;
 try {
  const select = selector => ui.document.querySelector(selector);
@@ -120,6 +120,9 @@ try {
  assert(!requests.some(r=>r.action==='cancel'));
  assert.match(error(),/重新选择同一备份/);
  const original=requests[0].batch;
+ const oldResume=button('继续迁移');assert(!oldResume.hidden && oldResume.onclick);
+ const dialog=select('dialog');dialog.removeAttribute('open');dialog.dispatchEvent(new ui.Event('close'));
+ assert(oldResume.hidden);assert.equal(oldResume.onclick,null);dialog.setAttribute('open','');
  // A new dialog and a new File with identical bytes recover the same accepted prefix.
  requests.length=0;breakAt='';onceAt='b';lostFinish=true;
  await open();await choose(backup(['a','b']));
@@ -138,14 +141,18 @@ try {
  assert(!requests.some(r=>r.action==='cancel'));
  const other=requests[0].batch;assert.notEqual(other,original);
  breakFinish=false;requests.length=0;
- await choose(second);
- assert.deepEqual(requests.map(r=>r.action),['status','finish']);
+ const resume=button('继续迁移');assert(!resume.hidden);assert.equal(selected,undefined);
+ await resume.onclick();
+ assert.deepEqual(requests.map(r=>r.action),['status','finish']);assert(requests.every(r=>r.batch===other));
+ assert(resume.hidden);assert.equal(resume.onclick,null);
  requests.length=0;breakAt='z';await choose(backup(['z']));
  assert(!requests.some(r=>r.action==='cancel'));
  await button('放弃并清理此批暂存').onclick();
  assert(requests.some(r=>r.action==='cancel'&&r.paged));
+ breakAt='timeout';await choose(backup(['timeout']));assert(!button('继续迁移').hidden);
  requests.length=0;
- ui.uploadSession.abort();await choose(first);
+ ui.uploadSession.abort();assert(button('继续迁移').hidden);assert.equal(button('继续迁移').onclick,null);
+ await choose(first);
  assert.equal(requests.length,0);assert.match(error(),/登录状态已变化/);
  console.log('PASS: partial-import retry, content-scoped resume, lost finish receipt, explicit duplicate and cancel, session isolation, and legacy cancellation recovery.');
 } finally {libraryUi.window.close()}

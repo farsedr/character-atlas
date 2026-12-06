@@ -172,12 +172,14 @@ async function saveRole(env,row,input,owner){
 
 const protocolIds=["openai","responses","anthropic","gemini"];
 function encode64(bytes){
+ if(typeof bytes.toBase64==="function")return bytes.toBase64();
  // Three-byte boundaries keep independently encoded pieces free of inner padding.
  let result='';
  for(let offset=0;offset<bytes.length;offset+=8190)result+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+8190)));
  return result;
 }
 function decode64(value){
+ if(typeof Uint8Array.fromBase64==="function")return Uint8Array.fromBase64(String(value));
  const encoded=String(value).replace(/[\t\n\f\r ]/g,'');
  const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
  const bytes=new Uint8Array(Math.max(0,Math.floor((encoded.length-padding)*3/4)));
