@@ -77,36 +77,202 @@ async function healthDialog(){
  try{const result=await api('/api/library/health');if(current())summary(result.summary)}catch(e){if(current())$('#healthError').textContent=e.message}
 }
 
-async function clearBackupImport(batch, onlyInactive=false) {
+async function clearBackupImport(batch, onlyInactive=false, owner=state.user?.id, session=uploadSession) {
  let result;
- do { result=await post('/api/library/backup',{action:'cancel',batch,onlyInactive,paged:true}); }
+ do { result=await backupRequest({action:'cancel',batch,onlyInactive,paged:true},owner,session); }
  while(result.more);
  return result;
+}
+
+function checkBackupOwner(owner,session) {
+ if (!owner || owner!==state.user?.id || session!==uploadSession || session.signal.aborted) throw new Error('账号或登录状态已变化');
+}
+
+function temporaryBackupError(error) {
+ return error.name==='TypeError' || [408,429,500,502,503,504].includes(error.status);
+}
+
+async function backupRequest(payload,owner,session,checkProgress) {
+ for(let attempt=0;;attempt++){
+  checkBackupOwner(owner,session);checkProgress?.();
+  try {
+   const result=await post('/api/library/backup',payload,session.signal);
+   checkBackupOwner(owner,session);
+   return result;
+  }catch(error){
+   checkBackupOwner(owner,session);
+   if(attempt>=3 || !temporaryBackupError(error))throw error;
+   await new Promise(resolve=>setTimeout(resolve,1000*2**attempt));
+  }
+ }
+}
+
+async function backupFingerprint(file) {
+ // Hash fixed-size blocks, then their ordered digests, without buffering the entire archive.
+ const block=4*1024*1024,digests=new Uint8Array(32*Math.ceil(file.size/block));
+ for(let offset=0;offset<file.size;offset+=block){
+  const bytes=await file.slice(offset,offset+block).arrayBuffer();
+  digests.set(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),32*(offset/block));
+ }
+ const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',digests));
+ return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+async function downloadPagedLibraryBackup(progress, signal) {
+ const filename='atlas-library-'+new Date().toISOString().replace(/:/g,'-')+'.atlas';
+ const owner=state.user.id, session=uploadSession;
+ const options={method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'X-Atlas-Owner':owner}};
+ const blobParts=[];
+ let file;
+ async function request(parameters) {
+  if(session.signal.aborted || state.user?.id!==owner)throw new Error('账号已变化');
+  const response=await fetch('/api/library/backup?'+new URLSearchParams(parameters),options);
+  if(!response.ok)throw new Error(response.status===409?'导出期间素材已变化，请重新下载':'无法读取备份数据（HTTP '+response.status+'）');
+  return response;
+ }
+ async function index() {
+  const rows=[];let after='';
+  for(;;){
+   const page=await (await request({part:'index',after})).json();
+   if(!Array.isArray(page.rows)||page.rows.length>200)throw new Error('无效的素材索引');
+   for(const row of page.rows){
+    if(!Array.isArray(row)||typeof row[0]!=='string'||row[0]<=after||!Number.isSafeInteger(row[1]))throw new Error('无效的素材索引');
+    rows.push(row);after=row[0];
+   }
+   if(page.rows.length<200)return rows;
+  }
+ }
+ async function write(part){if(file)await file.write(part);else blobParts.push(part)}
+ const signature=async text=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))));
+ try{
+  if(typeof window.showSaveFilePicker==='function'){
+   let handle;
+   try { handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'素材库完整备份',accept:{'application/octet-stream':['.atlas']}}]}); }
+   catch(error) { if(error.name!=='SecurityError')throw error; }
+   if(handle)file=await handle.createWritable();
+  }
+  const header=await (await request({part:'header'})).text();
+  const meta=JSON.parse(header);if(meta.format!=='atlas-library-backup'||meta.version!==1||!header.endsWith('\n'))throw new Error('备份头信息无效');
+  const rows=await index();await write(header);
+  let after='',count=0;
+  for(const [id,revision] of rows){
+   const response=await request({part:'record',after,id,revision:String(revision)});
+   const blob=await response.blob(),text=await blob.text(),item=JSON.parse(text);
+   if(!text.endsWith('\n')||item.data?.identity!==id||item.checksum!==await signature(JSON.stringify(item.data)))throw new Error('素材文件校验失败');
+   await write(blob);after=id;count++;progress.textContent='已校验 '+count+' / '+rows.length+' 张';
+  }
+  const finalHeader=await (await request({part:'header'})).text(), finalIndex=await index();
+  if(finalHeader!==header||JSON.stringify(finalIndex)!==JSON.stringify(rows))throw new Error('导出期间素材已变化，请重新下载');
+  signal.throwIfAborted();if(session.signal.aborted||state.user?.id!==owner)throw new Error('账号已变化');
+  await write(JSON.stringify({end:true,count})+'\n');
+  if(file){await file.close();file=null}else{
+   const href=URL.createObjectURL(new Blob(blobParts,{type:'application/x-ndjson'}));
+   const link=document.createElement('a');link.href=href;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
+  }
+  return count;
+ }finally{if(file)await file.abort().catch(()=>{})}
 }
 
 async function libraryBackupDialog(){
  modal('素材库备份','<p>完整备份包含原图、预览、名称、标签、提示词和集合关系。导入追加为独立副本，主页编号重新分配。请保存好备份文件。</p><button id="exportLibraryBackup">下载完整备份</button><label>导入备份<input type="file" id="importLibraryBackup" accept=".atlas"></label><p id="backupProgress" role="status"></p><p id="backupError" class="error"></p>');
  const input=$('#importLibraryBackup'),progress=$('#backupProgress'),errorBox=$('#backupError'),close=$('#closeModal');
- globalThis.showBaiduStorageRequirement?.(input.closest('label'),'backup');
- $('#exportLibraryBackup').onclick=()=>{const a=document.createElement('a');a.href='/api/library/backup';a.download='atlas-library.atlas';a.click()};
- api('/api/library/backup?pending=1').then(({pending})=>{
-  if(!pending?.length || !input.isConnected) return;
-  const clear=document.createElement('button');
-  clear.textContent='清理已中断的导入';
-  clear.onclick=async()=>{
-   clear.disabled=true;
-   try { for(const row of pending) await clearBackupImport(row.batch,true); clear.remove(); toast('已清理中断的导入'); }
-   catch(error) { errorBox.textContent=error.message; clear.disabled=false; }
-  };
-  progress.before(clear);
- }).catch(error=>{errorBox.textContent=error.message});
+ const statusReady=globalThis.showBaiduStorageRequirement?.(input.closest('label'),'backup');
+ const exportButton=$('#exportLibraryBackup');
+ if(statusReady){
+  exportButton.disabled=true;
+  statusReady.then(()=>{
+   if(!exportButton.isConnected)return;
+   if(!backgroundBaidu){errorBox.textContent='无法读取存储状态，请重新打开素材库备份。';return;}
+   exportButton.disabled=backgroundBaidu.primaryStorage==='baidu'&&backgroundBaidu.connection?.status!=='connected';
+  });
+ }
+ exportButton.onclick=async()=>{
+  if(close.disabled)return;
+  if(backgroundBaidu?.primaryStorage!=='baidu'){
+   const link=document.createElement('a');link.href='/api/library/backup';link.download='atlas-library.atlas';link.click();return;
+  }
+  const run=new AbortController(),stop=()=>run.abort(),session=uploadSession;
+  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消导出';cancel.onclick=stop;progress.before(cancel);
+  session.signal.addEventListener('abort',stop,{once:true});
+  exportButton.disabled=true;input.disabled=true;close.disabled=true;errorBox.textContent='';progress.textContent='正在准备备份…';
+  try{const count=await downloadPagedLibraryBackup(progress,run.signal);progress.textContent='已导出 '+count+' 张';}
+  catch(error){progress.textContent='';if(error.name==='AbortError')progress.textContent='导出已取消';else errorBox.textContent=error.message;}
+  finally{session.signal.removeEventListener('abort',stop);cancel.remove();exportButton.disabled=false;input.disabled=false;close.disabled=false;}
+ };
+ const owner=state.user?.id,session=uploadSession;
+ const discard=document.createElement('button'),again=document.createElement('button');
+ discard.textContent='放弃并清理此批暂存';again.textContent='另导入一份独立副本';
+ discard.hidden=true;again.hidden=true;progress.after(discard,again);
+ let batch='',key='',running=false,abandon=false;
+ const progressKey=()=>key+':'+batch+':accepted';
+
+ function showCompleted(total){
+  discard.hidden=true;again.hidden=false;
+  progress.textContent='已导入 '+total+' 张';errorBox.textContent='';
+  if(state.user?.id===owner)refresh(true).catch(error=>{errorBox.textContent='素材已保存，列表刷新失败：'+error.message});
+ }
+ function allowNewBatch(){
+  localStorage.setItem(key,crypto.randomUUID());localStorage.removeItem(progressKey());
+  again.hidden=true;discard.hidden=true;
+  errorBox.textContent='';progress.textContent='可重新选择备份文件。';
+ }
+ again.onclick=()=>{checkBackupOwner(owner,session);if(confirm('再次导入会创建独立副本，继续吗？'))allowNewBatch()};
+ async function discardBatch(){
+  const result=await clearBackupImport(batch,false,owner,session);
+  if(result.state==='completed'){showCompleted(result.imported);return}
+  allowNewBatch();progress.textContent='已放弃并清理此批暂存。';
+ }
+ discard.onclick=async()=>{
+  if(!batch||!confirm('放弃此批导入并清理其暂存文件？'))return;
+  abandon=true;discard.disabled=true;
+  if(running){progress.textContent='正在等当前请求结束，随后清理此批暂存。';return}
+  input.disabled=true;close.disabled=true;
+  try{await discardBatch()}catch(error){errorBox.textContent=error.message+'。可继续清理此批暂存。'}
+  finally{discard.disabled=false;input.disabled=false;close.disabled=false}
+ };
+
+ api('/api/library/backup?pending=1',{signal:session.signal}).then(async({pending})=>{
+  if(!pending?.length || !input.isConnected)return;
+  const cleanup=document.createElement('button'),note=document.createElement('p');
+  cleanup.hidden=true;progress.before(cleanup,note);
+  const rows=[];
+  for(const row of pending){
+   const known=row.state || (await backupRequest({action:'status',batch:row.batch},owner,session)).state;
+   rows.push({batch:row.batch,state:known});
+  }
+  async function clearRows(resumeOnly){
+   cleanup.disabled=true;
+   try{
+    for(const row of rows){
+     if(row.state==='done'||(resumeOnly&&row.state!=='cancelling'))continue;
+     note.textContent='正在清理已中断的导入。';
+     await clearBackupImport(row.batch,true,owner,session);row.state='done';
+    }
+    note.textContent=rows.every(row=>row.state==='done')?'已清理中断的导入。':'';
+   }catch(error){note.textContent=error.message}
+   finally{
+    const cancelling=rows.some(row=>row.state==='cancelling');
+    cleanup.hidden=rows.every(row=>row.state==='done');cleanup.disabled=false;
+    cleanup.textContent=cancelling?'继续已开始的清理':'清理已中断的导入';
+    cleanup.onclick=()=>{if(cancelling||confirm('放弃这些已中断的导入并清理暂存文件？'))void clearRows(cancelling)};
+   }
+  }
+  await clearRows(true);
+ }).catch(error=>{if(input.isConnected&&owner===state.user?.id)errorBox.textContent=error.message});
  input.onchange=async()=>{
-  const file=input.files[0]; if(!file) return;
-  const batch=crypto.randomUUID(),owner=state.user?.id,decoder=new TextDecoder(),reader=file.stream().getReader();
-  input.disabled=true; close.disabled=true; errorBox.textContent='';
-  let count=0,ended=false,metadata=null,pending='',submitting=false;
+  const file=input.files[0];if(!file||running)return;
+  running=true;abandon=false;batch='';key='';
+  input.disabled=true;close.disabled=true;discard.hidden=true;again.hidden=true;
+  discard.disabled=false;errorBox.textContent='';progress.textContent='正在核对备份文件。';
+  let reader,count=0,acknowledged=0,ended=false,metadata=null,pending='';
+  const decoder=new TextDecoder();
+  function checkActive(){
+   checkBackupOwner(owner,session);
+   if(abandon)throw new Error('已请求放弃导入');
+  }
   async function record(line){
    if(!line.trim())return;
+   checkActive();
    const item=JSON.parse(line);
    if(ended)throw new Error('备份结束后仍有数据');
    if(!metadata){
@@ -114,16 +280,25 @@ async function libraryBackupDialog(){
     metadata={projects:item.projects||[],labels:item.labels||[]};return;
    }
    if(item.end){if(item.count!==count)throw new Error('备份数量不完整');ended=true;return}
-   if(state.user?.id!==owner)throw new Error('账号已变化');
-   await post('/api/library/backup',{action:'record',batch,record:item});
+   if(count>=acknowledged){
+    await backupRequest({action:'record',batch,record:item},owner,session,checkActive);
+    localStorage.setItem(progressKey(),String(count+1));
+   }
    count++;progress.textContent='已校验并暂存 '+count+' 张';
   }
-  function showCompleted(total){
-   progress.textContent='已导入 '+total+' 张';
-   refresh(true).catch(error=>{errorBox.textContent='素材已保存，列表刷新失败：'+error.message});
-  }
   try{
+   const fingerprint=await backupFingerprint(file);checkActive();
+   key='atlas:backup-import:'+owner+':'+fingerprint;
+   batch=localStorage.getItem(key)||'file-'+fingerprint;
+   const status=await backupRequest({action:'status',batch},owner,session);
+   if(status.state==='completed'){showCompleted(status.imported);return}
+   if(status.state==='cancelled'){allowNewBatch();return}
+   if(status.state==='cancelling'){progress.textContent='此批正在清理。';await discardBatch();return}
+   if(status.state==='receiving')acknowledged=Number(localStorage.getItem(progressKey()))||0;
+   discard.hidden=false;
+   reader=file.stream().getReader();
    while(true){
+    checkActive();
     const {value,done}=await reader.read();pending+=decoder.decode(value,{stream:!done});
     let index;
     while((index=pending.indexOf('\n'))>=0){await record(pending.slice(0,index));pending=pending.slice(index+1)}
@@ -132,26 +307,31 @@ async function libraryBackupDialog(){
    }
    if(pending.trim())await record(pending);
    if(!metadata||!ended)throw new Error('备份文件不完整');
-   if(state.user?.id!==owner)throw new Error('账号已变化');
-   submitting=true;
-   const result=await post('/api/library/backup',{action:'finish',batch,count,metadata});
-   showCompleted(result.imported);
+   checkActive();
+   const receipt={action:'finish',batch,count,metadata};
+   let result;
+   try{result=await post('/api/library/backup',receipt,session.signal)}
+   catch(error){
+    checkBackupOwner(owner,session);
+    const status=await backupRequest({action:'status',batch},owner,session);
+    if(status.state==='completed'){showCompleted(status.imported);return}
+    checkActive();
+    if(status.state!=='receiving'||!temporaryBackupError(error))throw error;
+    result=await backupRequest(receipt,owner,session,checkActive);
+   }
+   checkBackupOwner(owner,session);showCompleted(result.imported);
   }catch(error){
-   if(state.user?.id!==owner){errorBox.textContent='账号已变化';return}
-   try{
-    if(submitting){
-     const status=await post('/api/library/backup',{action:'status',batch});
-     if(status.state==='completed'){showCompleted(status.imported);return}
-    }
-    const cleanup=await clearBackupImport(batch);
-    if(cleanup.state==='completed'){showCompleted(cleanup.imported);return}
-    progress.textContent='';errorBox.textContent=error.message;
-   }catch{
-    errorBox.textContent=error.message+'。请恢复连接后刷新并核对素材库。';
+   if(owner!==state.user?.id || session.signal.aborted){errorBox.textContent='账号或登录状态已变化';return}
+   if(abandon&&batch){
+    try{await discardBatch()}catch(cleanupError){errorBox.textContent=cleanupError.message+'。可继续清理此批暂存。'}
+   }else{
+    if(batch&&error.status===400)localStorage.removeItem(progressKey());
+    discard.hidden=!batch;
+    errorBox.textContent=error.message+(batch?'。此批进度已保留，重新选择同一备份文件可继续。':'');
    }
   }finally{
-   await reader.cancel().catch(()=>{});reader.releaseLock();
-   input.disabled=false;input.value='';close.disabled=false;
+   if(reader){await reader.cancel().catch(()=>{});reader.releaseLock()}
+   running=false;input.disabled=false;input.value='';close.disabled=false;discard.disabled=false;
   }
  };
 }

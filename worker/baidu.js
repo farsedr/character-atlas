@@ -1,4 +1,5 @@
 const BAIDU_PART=4*1024*1024;
+const BAIDU_CONTROL_TIMEOUT=20_000, BAIDU_COMMIT_TIMEOUT=60_000, BAIDU_PART_TIMEOUT=90_000;
 function baiduSettings(env){
  const origin=env.BAIDU_SITE_ORIGIN,folder=env.BAIDU_APP_FOLDER;
  if(!env.BAIDU_CLIENT_ID||!env.BAIDU_CLIENT_SECRET||!origin||!folder||!env.AI_CONFIG_KEY)return null;
@@ -7,8 +8,9 @@ function baiduSettings(env){
 const baiduConnection=(env,owner)=>query(env,"SELECT * FROM atlas_baidu_connections WHERE owner_id=?",owner).first();
 const baiduContext=owner=>"baidu-v1:"+owner;
 function baiduRedirect(origin,result){return new Response(null,{status:303,headers:{Location:origin+"/?baidu="+result,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}})}
-async function baiduJSON(url,options={}){
- let r;try{r=await fetch(url,{...options,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(12000)})}catch{throw new HttpError(502,"百度网盘连接超时或网络不可用，请稍后重试")}
+async function baiduJSON(url,options={},timeout=BAIDU_CONTROL_TIMEOUT){
+ const signal=AbortSignal.timeout(timeout);
+ let r;try{r=await fetch(url,{...options,cache:"no-store",redirect:"manual",signal})}catch{throw new HttpError(502,"百度网盘连接超时或网络不可用，请稍后重试")}
  if(!r.ok)throw new HttpError(r.status===429?429:502,"百度网盘暂时不可用（HTTP "+r.status+"）");
  let data;try{
   data=JSON.parse(await r.text(),(key,value,context)=>{
@@ -18,7 +20,7 @@ async function baiduJSON(url,options={}){
    }
    return value;
   });
- }catch{throw new HttpError(502,"百度网盘返回格式异常")}
+ }catch{throw new HttpError(502,signal.aborted?"等待百度网盘响应超时，请稍后重试":"百度网盘返回格式异常")}
  if(data.error||data.errno&&Number(data.errno)!==0){const code=String(data.errno||data.error);const e=new HttpError(502,["110","111","-6","invalid_grant","expired_token","invalid_token"].includes(code)?"百度授权失效，请重新连接":code==="31066"?"百度网盘文件不存在":"百度网盘操作失败（代码 "+code.replace(/[^a-zA-Z0-9_-]/g,"").slice(0,50)+"），请检查权限、容量或稍后重试");e.baiduCode=code;throw e}return data;
 }
 function baiduFileId(id){
@@ -43,7 +45,8 @@ async function baiduAccess(env,owner){
 }
 async function baiduAPI(env,owner,path,params={},body,authorization){
  const {access,connection}=authorization||await baiduAccess(env,owner),u=new URL("https://pan.baidu.com/"+(path.startsWith("api/")?path:"rest/2.0/"+path));for(const [k,v]of Object.entries({...params,access_token:access}))u.searchParams.set(k,String(v));
- try{return await baiduJSON(u.href,body?{method:"POST",body:new URLSearchParams(body)}:{})}catch(e){if(["110","111","-6"].includes(e.baiduCode)){await query(env,"UPDATE atlas_baidu_connections SET status='reconnect' WHERE owner_id=? AND id=?",owner,connection.id).run()}throw e}
+ const timeout=["precreate","create"].includes(params.method)?BAIDU_COMMIT_TIMEOUT:BAIDU_CONTROL_TIMEOUT;
+ try{return await baiduJSON(u.href,body?{method:"POST",body:new URLSearchParams(body)}:{},timeout)}catch(e){if(["110","111","-6"].includes(e.baiduCode)){await query(env,"UPDATE atlas_baidu_connections SET status='reconnect' WHERE owner_id=? AND id=?",owner,connection.id).run()}throw e}
 }
 async function baiduCallback(request,env,url){
  const cfg=baiduSettings(env);if(!cfg)throw new HttpError(503,"等待网站管理员配置百度网盘应用");
@@ -88,7 +91,7 @@ async function enqueueBaiduBatch(env,owner,batch){
 // One resumable stage per request. A lease prevents two devices uploading the same part.
 async function baiduStep(env,owner){
  const auth=await baiduAccess(env,owner),claim=crypto.randomUUID(),time=Date.now();
- const job=await query(env,"UPDATE atlas_baidu_backups SET lease_id=?,lease_until=?,updated_at=? WHERE asset_id=(SELECT b.asset_id FROM atlas_baidu_backups b JOIN atlas_assets a ON a.id=b.asset_id AND a.owner_id=b.owner_id WHERE b.owner_id=? AND b.connection_id=? AND b.status='pending' AND b.lease_until<? AND a.deleted_at IS NULL AND COALESCE(json_extract(a.body,\'$.uploadDraft\'),0)=0 ORDER BY b.updated_at LIMIT 1) RETURNING *",claim,time+60000,new Date().toISOString(),owner,auth.connection.id,time).first();
+ const job=await query(env,"UPDATE atlas_baidu_backups SET lease_id=?,lease_until=?,updated_at=? WHERE asset_id=(SELECT b.asset_id FROM atlas_baidu_backups b JOIN atlas_assets a ON a.id=b.asset_id AND a.owner_id=b.owner_id WHERE b.owner_id=? AND b.connection_id=? AND b.status='pending' AND b.lease_until<? AND a.deleted_at IS NULL AND COALESCE(json_extract(a.body,\'$.uploadDraft\'),0)=0 ORDER BY b.updated_at LIMIT 1) RETURNING *",claim,time+BAIDU_PART_TIMEOUT+60_000,new Date().toISOString(),owner,auth.connection.id,time).first();
  if(!job)return {worked:false};
  const write=async(fields)=>{const keys=Object.keys(fields);return query(env,"UPDATE atlas_baidu_backups SET "+keys.map(k=>k+"=?").join(",")+",lease_until=0,lease_id='',updated_at=? WHERE asset_id=? AND owner_id=? AND lease_id=? AND connection_id IN (SELECT id FROM atlas_baidu_connections WHERE owner_id=?)",...Object.values(fields),new Date().toISOString(),job.asset_id,owner,claim,owner).run()};
  try{
@@ -100,7 +103,7 @@ async function baiduStep(env,owner){
    else{if(typeof pre.uploadid!=="string"||!pre.uploadid)throw new HttpError(502,"百度未返回上传任务");const needed=Array.isArray(pre.block_list)?pre.block_list:blocks.map((_,i)=>i);if(needed.some(i=>!Number.isInteger(i)||i<0||i>=blocks.length))throw new HttpError(502,"百度返回分片列表无效");await write({upload_id:pre.uploadid,block_list:JSON.stringify(blocks),needed_parts:JSON.stringify(needed),next_part:0})}
   }else if(job.next_part<JSON.parse(job.needed_parts||"[]").length&&job.upload_id!=="rapid"){
    const blocks=JSON.parse(job.block_list),needed=JSON.parse(job.needed_parts),part=needed[job.next_part],object=await bucket(env).get(row.original_key,{range:{offset:part*BAIDU_PART,length:Math.min(BAIDU_PART,row.size-part*BAIDU_PART)}});if(!object)throw new HttpError(404,"原图不存在");const bytes=new Uint8Array(await object.arrayBuffer());if(baiduMD5(bytes)!==blocks[part])throw new HttpError(409,"原图分片校验失败");
-   const u=new URL("https://d.pcs.baidu.com/rest/2.0/pcs/superfile2");for(const[k,v]of Object.entries({method:"upload",type:"tmpfile",access_token:auth.access,path:job.remote_path,uploadid:job.upload_id,partseq:part}))u.searchParams.set(k,String(v));const form=new FormData();form.append("file",new Blob([bytes]),"part");const result=await baiduJSON(u.href,{method:"POST",body:form});if(result.md5!==blocks[part])throw new HttpError(502,"百度分片校验失败");await write({next_part:job.next_part+1});
+   const u=new URL("https://d.pcs.baidu.com/rest/2.0/pcs/superfile2");for(const[k,v]of Object.entries({method:"upload",type:"tmpfile",access_token:auth.access,path:job.remote_path,uploadid:job.upload_id,partseq:part}))u.searchParams.set(k,String(v));const form=new FormData();form.append("file",new Blob([bytes]),"part");const result=await baiduJSON(u.href,{method:"POST",body:form},BAIDU_PART_TIMEOUT);if(result.md5!==blocks[part])throw new HttpError(502,"百度分片校验失败");await write({next_part:job.next_part+1});
   }else{
    let file;if(job.upload_id==="rapid"){const listing=await baiduAPI(env,owner,"xpan/file",{method:"search",dir:baiduSettings(env).folder,key:row.id,recursion:0,page:1,num:10});file=listing.list?.find(f=>f.path===job.remote_path)}else file=await baiduAPI(env,owner,"xpan/file",{method:"create"},{path:job.remote_path,size:String(row.size),isdir:"0",rtype:"2",uploadid:job.upload_id,block_list:job.block_list});
    if(!baiduFileId(file?.fs_id)||Number(file.size)!==row.size||file.path!==job.remote_path)throw new HttpError(502,"百度原图校验失败，暂不标记备份完成");

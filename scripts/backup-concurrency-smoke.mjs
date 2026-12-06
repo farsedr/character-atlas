@@ -212,5 +212,18 @@ for (const row of largeRows) {
   assertFiles(row);
 }
 assert.equal((await stateOf(large)).imported, 1000);
+// Cloudflare Free must paginate even when an earlier client omits the paging flag.
+// Staged objects can already be absent on the provider when a cancellation is resumed.
+const limited='limited-cleanup';
+await ok(stage(limited,record('limited-a')));
+await ok(stage(limited,record('limited-b')));
+sql.exec(fs.readFileSync('drizzle/0009_baidu_object_metadata.sql','utf8'));
+env.BAIDU_PRIMARY=true;
+const remaining=()=>sql.prepare("SELECT COUNT(*) n FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.backupPending')=?").get(owner,limited).n;
+for(const expected of [1,0]){
+ assert.equal((await ok(send(limited,'cancel'))).more,true);assert.equal(remaining(),expected);
+}
+assert.equal((await ok(send(limited,'cancel'))).more,undefined);
+assert.equal((await stateOf(limited)).state,'cancelled');
 sql.close();
 console.log('PASS: staged migration, inactive-only cleanup, cancel/finish races, delayed and duplicate records, and 1000-record collection import.');

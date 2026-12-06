@@ -43,11 +43,16 @@ function form() {
 }
 const md5=bytes=>createHash("md5").update(bytes).digest("hex");
 const pending=new Map(), files=new Map();
-let next=100, failPreview=false;
+let next=100, failPreview=false, loseCreateAck=false;
+const creates=new Map(), timeouts=new WeakMap(), nativeTimeout=AbortSignal.timeout;
+AbortSignal.timeout=ms=>{const signal=nativeTimeout.call(AbortSignal,ms);timeouts.set(signal,ms);return signal;};
 const nativeFetch=globalThis.fetch;
 globalThis.fetch=async(input,opts={})=>{
   const u=new URL(input), method=u.searchParams.get("method"), account=u.searchParams.get("access_token");
   assert.equal(opts.cache,"no-store");
+  if(method==="uinfo"||method==="filemetas")assert(timeouts.get(opts.signal)<=30_000);
+  if(method==="precreate"||method==="create")assert(timeouts.get(opts.signal)>=60_000);
+  if(u.pathname.endsWith("superfile2"))assert(timeouts.get(opts.signal)>=90_000);
   const data=payload=>new Response(JSON.stringify({errno:0,...payload}).replace(/"fs_id":"(\d+)"/g,'"fs_id":$1'),{headers:{"Content-Type":"application/json"}}), p=opts.body;
   if(u.hostname==="openapi.baidu.com")return data({access_token:p.get("code"),refresh_token:"mock",expires_in:7200});
   if(method==="uinfo")return data({uk:account==="first"?1:2,netdisk_name:"mock"});
@@ -69,7 +74,10 @@ globalThis.fetch=async(input,opts={})=>{
   if(method==="create"){
     const stage=pending.get(p.get("uploadid"));assert.equal(stage.account,account);
     const f={path:stage.path,id:String(9223372036854000000n+BigInt(next++)),account,bytes:Buffer.concat(stage.bytes)};
-    assert.equal(f.bytes.length,Number(p.get("size")));files.set(f.id,f);return data(info(f));
+    assert.equal(f.bytes.length,Number(p.get("size")));files.set(f.id,f);
+    creates.set(f.path,(creates.get(f.path)||0)+1);
+    if(loseCreateAck){loseCreateAck=false;throw new TypeError("Mock lost merge acknowledgement");}
+    return data(info(f));
   }
   if(method==="filemetas"){
     const f=files.get(u.searchParams.get("fsids").slice(1,-1));
@@ -96,7 +104,9 @@ try {
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_assets").get().n,0);
   assert.equal(files.size,0);
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_baidu_objects").get().n,0);
+  loseCreateAck=true;
   const uploaded=await call("/api/assets",a,"POST",form());const stored=await uploaded.json();
+  assert(!loseCreateAck);assert([...creates.values()].every(count=>count===1));
   assert.equal(uploaded.status,201,JSON.stringify(stored));const role=stored.role;
   assert.equal(files.size,3);
   assert.match(sql.prepare("SELECT fs_id FROM atlas_baidu_objects LIMIT 1").get().fs_id,/^9223372036854\d{6}$/);
@@ -109,6 +119,12 @@ try {
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()),jpg);
   assert.deepEqual(Buffer.from(await (await call(role.thumbnailUrl,a)).arrayBuffer()),jpg);
   assert.equal((await call(role.downloadUrl,b)).status,404);
+  const index="/api/library/backup?part=index", record="/api/library/backup?part=record&after=&id="+role.identity+"&revision="+role.revision;
+  assert.equal((await call(index)).status,401);
+  assert.equal((await call(record)).status,401);
+  assert.deepEqual((await (await call(index,b)).json()).rows,[]);
+  assert.deepEqual((await (await call(index,a)).json()).rows,[[role.identity,role.revision]]);
+  assert.equal((await call(record,b)).status,409);
   assert.equal((await call("/api/storage/baidu/enqueue",a,"POST",{})).status,409);
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_baidu_backups").get().n,0);
   assert.equal((await call("/api/storage/baidu",a,"DELETE")).status,200);
@@ -126,4 +142,4 @@ try {
   const result=await purge.json();assert.equal(result.deleted,1,JSON.stringify(result));assert.equal(files.size,1);assert(files.has(999));
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_baidu_objects").get().n,0);
   console.log("Baidu primary drive smoke passed: multipart, rollback/retry, three renditions, ownership, reconnect, recycle and permanent deletion.");
-} finally { globalThis.fetch=nativeFetch;sql.close(); }
+} finally { globalThis.fetch=nativeFetch;AbortSignal.timeout=nativeTimeout;sql.close(); }

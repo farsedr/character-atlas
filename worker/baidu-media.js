@@ -86,10 +86,18 @@ function baiduMedia(env, owner) {
           url.search = new URLSearchParams({method:"upload", type:"tmpfile", access_token:auth.access, path:row.remote_path, uploadid:pre.uploadid, partseq:String(i)});
           const part = new FormData();
           part.set("file", new Blob([bytes.subarray(i * BAIDU_PART, (i + 1) * BAIDU_PART)]), "part");
-          const ack = await baiduJSON(url.href, {method:"POST", body:part});
+          const ack = await baiduJSON(url.href, {method:"POST", body:part}, BAIDU_PART_TIMEOUT);
           if (ack.md5?.toLowerCase() !== blocks[i]) throw new HttpError(502, "百度分片校验失败");
         }
-        file = await api(folderApi, {method:"create"}, {...form, uploadid:pre.uploadid});
+        try {
+          file = await api(folderApi, {method:"create"}, {...form, uploadid:pre.uploadid});
+        } catch (error) {
+          // The merge may have committed before its acknowledgement was lost.
+          if (error.status !== 502 || error.baiduCode) throw error;
+          const existing = await findPath(row).catch(() => null);
+          if (!existing || Number(existing.size) !== bytes.length || String(existing.md5 || "").toLowerCase() !== md5) throw error;
+          file = existing;
+        }
       }
     }
     verify(row, file);

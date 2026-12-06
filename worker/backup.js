@@ -125,40 +125,65 @@ async function* backupObjectString(env,key){
  yield '"';
 }
 
-async function exportLibraryBackup(env,owner){
- async function* records(){
-  const projects=(await query(env,'SELECT name FROM atlas_projects WHERE owner_id=?',owner).all()).results.map(p=>p.name);
-  const labels=(await query(env,'SELECT dimension,name,group_name AS groupName FROM atlas_labels WHERE owner_id=?',owner).all()).results;
-  yield backupEncoder.encode(JSON.stringify({format:'atlas-library-backup',version:1,projects,labels})+'\n');
-  let cursor='',count=0;
-  while(true){
-   const rows=(await query(env,"SELECT * FROM atlas_assets WHERE owner_id=? AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.backupPending'),'')='' AND id>? ORDER BY id LIMIT 20",owner,cursor).all()).results;
-   if(!rows.length)break;
-   for(const row of rows){
-    const body=JSON.parse(row.body);
-    const data={identity:row.id,body:Object.fromEntries(BACKUP_FIELDS.filter(k=>body[k]!==undefined).map(k=>[k,body[k]])),filename:row.filename,mime:row.mime,size:row.size,createdAt:row.created_at,deletedAt:row.deleted_at,files:assetObjectKeys(row)};
-    yield backupEncoder.encode('{"data":');
-    const hasher=backupHasher();
-    let checksum;
-    try{
-     for await(const text of backupDataParts(data,key=>backupObjectString(env,key))){
-      const bytes=backupEncoder.encode(text);
-      await hasher.write(bytes);
-      yield bytes;
-     }
-     checksum=await hasher.finish();
-    }finally{if(checksum===undefined)await hasher.abort()}
-    yield backupEncoder.encode(',"checksum":'+JSON.stringify(checksum)+'}\n');
-    cursor=row.id;count++;
-   }
+const savedBackupWhere="owner_id=? AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.backupPending'),'')=''";
+async function backupHeader(env,owner){
+ const projects=(await query(env,'SELECT name FROM atlas_projects WHERE owner_id=?',owner).all()).results.map(p=>p.name);
+ const labels=(await query(env,'SELECT dimension,name,group_name AS groupName FROM atlas_labels WHERE owner_id=?',owner).all()).results;
+ return {format:'atlas-library-backup',version:1,projects,labels};
+}
+
+async function* backupRow(env,row){
+ const body=JSON.parse(row.body);
+ const data={identity:row.id,body:Object.fromEntries(BACKUP_FIELDS.filter(k=>body[k]!==undefined).map(k=>[k,body[k]])),filename:row.filename,mime:row.mime,size:row.size,createdAt:row.created_at,deletedAt:row.deleted_at,files:assetObjectKeys(row)};
+ yield backupEncoder.encode('{"data":');
+ const hasher=backupHasher();
+ let checksum;
+ try{
+  for await(const text of backupDataParts(data,key=>backupObjectString(env,key))){
+   const bytes=backupEncoder.encode(text);
+   await hasher.write(bytes);
+   yield bytes;
   }
-  yield backupEncoder.encode(JSON.stringify({end:true,count})+'\n');
- }
- const iterator=records();
+  checksum=await hasher.finish();
+ }finally{if(checksum===undefined)await hasher.abort()}
+ yield backupEncoder.encode(',"checksum":'+JSON.stringify(checksum)+'}\n');
+}
+
+function backupStream(iterator){
  return new Response(new ReadableStream({
   async pull(controller){try{const part=await iterator.next();if(part.done)controller.close();else controller.enqueue(part.value)}catch(error){controller.error(error)}},
   async cancel(){await iterator.return()}
  }),{headers:{'Content-Type':'application/x-ndjson','Content-Disposition':'attachment; filename=atlas-library.atlas','Cache-Control':'no-store'}});
+}
+
+async function exportLibraryBackup(env,owner,url){
+ const part=env.BAIDU_PRIMARY && url?.searchParams.get('part');
+ if(part){
+  const after=url.searchParams.get('after')||'';
+  if(after.length>100)throw new HttpError(400,'备份游标无效');
+  if(part==='header')return new Response(JSON.stringify(await backupHeader(env,owner))+'\n',{headers:{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'}});
+  if(part==='index'){
+   const page=await query(env,'SELECT id,revision FROM atlas_assets WHERE '+savedBackupWhere+' AND id>? ORDER BY id LIMIT 200',owner,after).all();
+   return json({rows:page.results.map(row=>[row.id,row.revision])});
+  }
+  if(part!=='record')throw new HttpError(400,'备份操作无效');
+  const id=url.searchParams.get('id'),rev=url.searchParams.get('revision');
+  if(!id||id.length>100||!rev||!/^\d+$/.test(rev))throw new HttpError(400,'备份记录参数无效');
+  const row=await query(env,'SELECT * FROM atlas_assets WHERE '+savedBackupWhere+' AND id>? ORDER BY id LIMIT 1',owner,after).first();
+  if(!row||row.id!==id||row.revision!==Number(rev))throw new HttpError(409,'导出期间素材已变化，请重新下载');
+  return backupStream(backupRow(env,row));
+ }
+ async function* records(){
+  yield backupEncoder.encode(JSON.stringify(await backupHeader(env,owner))+'\n');
+  let cursor='',count=0;
+  while(true){
+   const rows=(await query(env,'SELECT * FROM atlas_assets WHERE '+savedBackupWhere+' AND id>? ORDER BY id LIMIT 20',owner,cursor).all()).results;
+   if(!rows.length)break;
+   for(const row of rows){yield* backupRow(env,row);cursor=row.id;count++}
+  }
+  yield backupEncoder.encode(JSON.stringify({end:true,count})+'\n');
+ }
+ return backupStream(records());
 }
 const backupStageWhere = "owner_id=? AND deleted_at='backup-pending' AND json_extract(body,'$.backupPending')=?";
 const backupIdleMs = 15 * 60 * 1000;
@@ -181,7 +206,7 @@ async function ensureBackupSchema(env) {
 
 async function pendingBackupImports(env, owner) {
  await ensureBackupSchema(env);
- const rows = await query(env, "SELECT batch FROM atlas_backup_imports WHERE owner_id=? AND (state='cancelling' OR (state='receiving' AND updated_at<=?))",
+ const rows = await query(env, "SELECT batch,state FROM atlas_backup_imports WHERE owner_id=? AND (state='cancelling' OR (state='receiving' AND updated_at<=?))",
   owner, Date.now()-backupIdleMs).all();
  return json({pending:rows.results});
 }
@@ -197,15 +222,16 @@ async function cancelBackupImport(env, owner, b) {
  if (!batch || batch.state==='cancelled') return json({ok:true});
  if (batch.state==='completed') return json({state:'completed',imported:batch.imported});
  if (batch.state!=='cancelling') throw new HttpError(409,'这批素材仍在导入');
+ const pageSize=env.BAIDU_PRIMARY ? 1 : 20;
  // Once cancellation wins, no request can commit this batch or stage another row.
  do {
-  const {results:rows} = await query(env,'SELECT id,original_key,preview_key,body FROM atlas_assets WHERE '+backupStageWhere+' ORDER BY id LIMIT 20',owner,b.batch).all();
+  const {results:rows} = await query(env,'SELECT id,original_key,preview_key,body FROM atlas_assets WHERE '+backupStageWhere+' ORDER BY id LIMIT ?',owner,b.batch,pageSize).all();
   for (const row of rows) {
    for (const key of assetObjectKeys(row)) await bucket(env).delete(key);
    await query(env,'DELETE FROM atlas_assets WHERE id=? AND '+backupStageWhere,row.id,owner,b.batch).run();
   }
-  if (rows.length<20) break;
-  if (b.paged) return json({ok:true,more:true});
+  if (rows.length<pageSize) break;
+  if (b.paged || env.BAIDU_PRIMARY) return json({ok:true,more:true});
  } while (true);
  await query(env,"UPDATE atlas_backup_imports SET state='cancelled',updated_at=? WHERE owner_id=? AND batch=? AND state='cancelling'",Date.now(),owner,b.batch).run();
  return json({ok:true});

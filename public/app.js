@@ -16,7 +16,7 @@ async function api(path,options={}){
  const session=uploadSession,expectedOwner=state.user?.id&&!path.startsWith("/api/auth/")?{"X-Atlas-Owner":state.user.id}:{};
  options.signal?.throwIfAborted();
  const r=await fetch(path,{credentials:"same-origin",...options,headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...expectedOwner,...options.headers}});
- let b;try{b=await r.json()}catch{throw new Error("服务暂不可用，请稍后重试")}
+ let b;try{b=await r.json()}catch{throw Object.assign(new Error("服务暂不可用，请稍后重试"),{status:r.status})}
  options.signal?.throwIfAborted();
  if(!r.ok){if(r.status===401&&session===uploadSession&&!path.startsWith("/api/auth/")){if(!$("#closeModal")?.disabled)showAuth();else stopUploadSession()}throw Object.assign(new Error(b.error||"操作失败"),{status:r.status,duplicate:b.duplicate})}if(options.method&&options.method!=="GET"&&path!=="/api/upload-state"&&!path.startsWith("/api/storage/baidu")){libraryExtrasUpdated=0;libraryMutation++}return b;
 }

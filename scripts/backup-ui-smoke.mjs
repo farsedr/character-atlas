@@ -57,73 +57,95 @@ try {
  ui.$ = select;
  ui.state = {user:{id:'owner'}};
  ui.modal = (_, content) => {select('main').innerHTML='<button id="closeModal"></button>'+content};
- ui.api = async () => ({pending:[]});
- ui.TextDecoder = TextDecoder;
- let refreshFails = false, refreshes = 0;
- ui.refresh = async () => {refreshes++;if(refreshFails)throw new Error('列表离线')};
- let requests = [], mode = 'lost-response', cancels = 0;
- ui.post = async (route, action) => {
-  assert.equal(route, '/api/library/backup');
-  requests.push(action);
-  if(action.action === 'record')return {};
-  if(action.action === 'finish'){
-   if(mode === 'lost-response')throw new Error('提交回执丢失');
-   return {imported:action.count};
+ ui.TextDecoder=TextDecoder;
+ Object.defineProperty(ui.crypto,'subtle',{value:(await import('node:crypto')).webcrypto.subtle});
+ ui.uploadSession=new ui.AbortController();
+ ui.setTimeout=fn=>{queueMicrotask(fn);return 1};
+ ui.confirm=()=>true;
+ const rows=new Map(),requests=[];
+ let lostFinish=false,breakAt='',onceAt='',breakFinish=false,failRefresh=false;
+ let completed=0;
+ const temporary=()=>Object.assign(new Error('百度网盘连接超时'),{status:502});
+ const history=[{batch:'old-cancel',state:'cancelling'},{batch:'foreign-receiving',state:'receiving'}];
+ ui.api=async()=>({pending:history});
+ ui.refresh=async()=>{if(failRefresh)throw Error('列表离线')};
+ ui.post=async(_route,payload)=>{
+  requests.push(payload);
+  const id=payload.batch,action=payload.action;
+  let row=rows.get(id);
+  if(action==='status')return row?{state:row.state,imported:row.count}:{state:'unknown'};
+  if(action==='cancel'){
+   if(row?.state==='completed')return {state:'completed',imported:row.count};
+   if(id==='old-cancel'&&requests.filter(r=>r.batch===id).length===1)return {more:true};
+   rows.set(id,{state:'cancelled'});return {};
   }
-  if(action.action === 'status')return {state:'completed',imported:2};
-  if(action.action === 'cancel')return {more:++cancels===1,state:'cancelled'};
-  assert.fail('Unexpected backup action '+action.action);
+  if(action==='record'){
+   const name=payload.record.data.identity;
+   if(!row){row={state:'receiving',items:new Set()};rows.set(id,row)}
+   if(name===onceAt){onceAt='';throw temporary()}
+   if(name===breakAt)throw temporary();
+   row.items.add(name);return {};
+  }
+  if(action==='finish'){
+   assert.equal(row.items.size,payload.count);
+   if(breakFinish)throw temporary();
+   row.state='completed';row.count=payload.count;completed++;
+   if(lostFinish){lostFinish=false;throw temporary()}
+   return {imported:row.count};
+  }
+  assert.fail('Unexpected action '+action);
  };
  ui.eval(libraryUiSource.slice(dialogStart,dialogEnd)+'\nwindow.openBackupForTest=libraryBackupDialog;');
- await ui.openBackupForTest();
- const input = select('#importLibraryBackup'), close = select('#closeModal');
- const progress = select('#backupProgress'), error = select('#backupError');
- const header = {format:'atlas-library-backup',version:1};
- const prefix = [header,{data:{identity:'a'}},{data:{identity:'b'}}].map(JSON.stringify).join('\n')+'\n';
- const complete = new Blob([prefix,JSON.stringify({end:true,count:2})]);
- let selected, failRead = false;
- const file = {name:'test.atlas',stream(){
-  if(!failRead)return complete.stream();
-  let sent = false;
-  return new ReadableStream({pull(controller){
-   if(sent)controller.error(new Error('读取文件中断'));
-   else {sent=true;controller.enqueue(new TextEncoder().encode(prefix))}
-  }});
- }};
- // Like a native file input, selecting the same file fires change only after the value was cleared.
- Object.defineProperties(input, {
-  files:{get:()=>selected?[selected]:[]},
-  value:{get:()=>selected?.name||'',set(value){assert.equal(value,'');selected=undefined}}
- });
- async function chooseFile(){
-  assert.ok(!input.disabled && !close.disabled);
-  assert.notEqual(selected,file,'the same file must be selectable again');
-  selected=file;
-  await input.onchange();
-  assert.equal(input.value,'');
-  assert.ok(!input.disabled && !close.disabled);
+ const backup=(names)=>new Blob([[{format:'atlas-library-backup',version:1},...names.map(identity=>({data:{identity}})),{end:true,count:names.length}].map(JSON.stringify).join('\n')]);
+ const first=backup(['a','b']),second=backup(['c','d']);
+ let selected;
+ async function open(){
+  await ui.openBackupForTest();
+  const input=select('#importLibraryBackup');
+  Object.defineProperties(input,{files:{get:()=>selected?[selected]:[]},value:{get:()=>selected?'backup.atlas':'',set(v){assert.equal(v,'');selected=undefined}}});
+  await new Promise(resolve=>setImmediate(resolve));
  }
- await chooseFile();
- assert.deepEqual(requests.map(item=>item.action),['record','record','finish','status']);
- assert.equal(progress.textContent,'已导入 2 张');
- assert.equal(error.textContent,'');
- assert.equal(refreshes,1);
-
- mode='direct';failRead=true;requests=[];
- await chooseFile();
- assert.deepEqual(requests.map(item=>item.action),['record','record','cancel','cancel']);
- assert.ok(requests.slice(2).every(item=>item.paged && item.batch===requests[0].batch));
- assert.equal(progress.textContent,'');
- assert.equal(error.textContent,'读取文件中断');
- assert.equal(refreshes,1);
- const failedBatch=requests[0].batch;
-
- failRead=false;refreshFails=true;requests=[];
- await chooseFile();
- assert.notEqual(requests[0].batch,failedBatch);
- assert.deepEqual(requests.map(item=>item.action),['record','record','finish']);
- assert.equal(refreshes,2);
- assert.equal(progress.textContent,'已导入 2 张');
- assert.match(error.textContent,/素材已保存，列表刷新失败.*列表离线/);
- console.log('PASS: library backup commit receipt recovery, paged cleanup, same-file retry and refresh failure.');
+ async function choose(file){
+  const input=select('#importLibraryBackup');assert(!input.disabled);
+  selected=file;await input.onchange();assert.equal(input.value,'');assert(!select('#closeModal').disabled);
+ }
+ const button=text=>[...ui.document.querySelectorAll('button')].find(e=>e.textContent===text);
+ const error=()=>select('#backupError').textContent;
+ await open();
+ assert.equal(requests.filter(r=>r.batch==='old-cancel'&&r.action==='cancel').length,2);
+ assert(!requests.some(r=>r.batch==='foreign-receiving'));
+ history.length=0;requests.length=0;
+ breakAt='b';await choose(first);
+ assert.equal(requests.filter(r=>r.action==='record'&&r.record.data.identity==='b').length,4);
+ assert(!requests.some(r=>r.action==='cancel'));
+ assert.match(error(),/重新选择同一备份/);
+ const original=requests[0].batch;
+ // A new dialog and a new File with identical bytes recover the same accepted prefix.
+ requests.length=0;breakAt='';onceAt='b';lostFinish=true;
+ await open();await choose(backup(['a','b']));
+ assert(requests.every(r=>r.batch===original));
+ assert.deepEqual(requests.map(r=>r.action),['status','record','record','finish','status']);
+ assert(requests.filter(r=>r.action==='record').every(r=>r.record.data.identity==='b'));
+ assert.equal(select('#backupProgress').textContent,'已导入 2 张');assert.equal(completed,1);
+ requests.length=0;await choose(first);
+ assert.deepEqual(requests.map(r=>r.action),['status']);assert.equal(completed,1);
+ await button('另导入一份独立副本').onclick();requests.length=0;failRefresh=true;
+ await choose(first);
+ assert.notEqual(original,requests[0].batch);assert.equal(completed,2);
+ assert.match(error(),/素材已保存，列表刷新失败/);failRefresh=false;
+ requests.length=0;breakFinish=true;
+ await choose(second);
+ assert(!requests.some(r=>r.action==='cancel'));
+ const other=requests[0].batch;assert.notEqual(other,original);
+ breakFinish=false;requests.length=0;
+ await choose(second);
+ assert.deepEqual(requests.map(r=>r.action),['status','finish']);
+ requests.length=0;breakAt='z';await choose(backup(['z']));
+ assert(!requests.some(r=>r.action==='cancel'));
+ await button('放弃并清理此批暂存').onclick();
+ assert(requests.some(r=>r.action==='cancel'&&r.paged));
+ requests.length=0;
+ ui.uploadSession.abort();await choose(first);
+ assert.equal(requests.length,0);assert.match(error(),/登录状态已变化/);
+ console.log('PASS: partial-import retry, content-scoped resume, lost finish receipt, explicit duplicate and cancel, session isolation, and legacy cancellation recovery.');
 } finally {libraryUi.window.close()}
