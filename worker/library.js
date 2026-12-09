@@ -24,14 +24,39 @@ async function pagedLibrary(env,owner,url){
  const extras=url.searchParams.get("extras")!=="0";
  const where=["owner_id=?","deleted_at IS NULL","COALESCE(json_extract(body,'$.uploadDraft'),0)=0","COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')=''"],args=[owner];
  const search=(url.searchParams.get("q")||"").slice(0,200),projectName=url.searchParams.get("project");
- if(search){where.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE(json_extract(body,'$.tags'),'')||' '||printf('CHAR-%05d',display_number)) LIKE ? ESCAPE '\\')");args.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
  if(projectName){where.push("(json_extract(body,'$.projectName')=? OR EXISTS(SELECT 1 FROM json_each(body,'$.projectNames') WHERE value=?))");args.push(projectName,projectName)}
+ const match=[],matchArgs=[];
+ if(search){match.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE(json_extract(body,'$.tags'),'')||' '||COALESCE(CASE WHEN display_number IS NOT NULL THEN printf('CHAR-%05d',display_number) END,'')) LIKE ? ESCAPE '\\')");matchArgs.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
  let filters;try{filters=JSON.parse(url.searchParams.get("filters")||"{}")}catch{throw new HttpError(400,"筛选条件无效")}
  if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)throw new HttpError(400,"筛选条件无效");
- for(const [dim,value] of Object.entries(filters)){if(!value)continue;if(!dimensions().includes(dim)||typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");where.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");args.push(dim,value)}
- const clause=where.join(" AND "),total=(await query(env,"SELECT COUNT(*) n FROM atlas_assets WHERE "+clause,...args).first()).n,pages=Math.max(1,Math.ceil(total/size)),page=Math.min(requested,pages),sort={id:"display_number,id",name:"json_extract(body,'$.name') COLLATE NOCASE,id",new:"created_at DESC,id",recent:"created_at DESC,id"}[url.searchParams.get("sort")||"id"];
+ for(const [dim,value] of Object.entries(filters)){if(!value)continue;if(!dimensions().includes(dim)||typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");matchArgs.push(dim,value)}
+ // Match all criteria on one image, then paginate by its visible collection cover.
+ let prefix="",matchColumns="",bindings=args;
+ if(match.length){
+  prefix=`WITH hits AS (
+   SELECT id, json_extract(body,'$.name') AS name, nullif(json_extract(body,'$.relatedAssetIdentity'),'') AS parent
+   FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL
+    AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.cancelPending'),0)=0
+    AND ${match.join(" AND ")}
+  ), matched AS (
+   SELECT COALESCE(parent,id) AS cover, COUNT(parent) AS children, MIN(CASE WHEN parent IS NOT NULL THEN id END) AS firstChild
+   FROM hits GROUP BY COALESCE(parent,id)
+  ) `;
+  where.push("id IN (SELECT cover FROM matched)");
+  matchColumns=", (SELECT children FROM matched WHERE cover=atlas_assets.id) AS matchCount, (SELECT firstChild FROM matched WHERE cover=atlas_assets.id) AS matchChild";
+  bindings=[owner,...matchArgs,...args];
+ }
+ const matchParent=url.searchParams.get("matchParent");
+ if(matchParent){
+  if(!prefix||view!=="library")throw new HttpError(400,"请选择搜索结果中的集合");
+  const cursor=url.searchParams.get("after")||"";
+  const found=(await query(env,prefix+"SELECT id,name FROM hits WHERE parent=? AND id>? AND parent IN (SELECT id FROM atlas_assets WHERE "+where.join(" AND ")+") ORDER BY id LIMIT 25",
+   owner,...matchArgs,matchParent,cursor,...args).all()).results;
+  return json({items:found.slice(0,24),next:found.length>24?found[23].id:null});
+ }
+ const clause=where.join(" AND "),total=(await query(env,prefix+"SELECT COUNT(*) n FROM atlas_assets WHERE "+clause,...bindings).first()).n,pages=Math.max(1,Math.ceil(total/size)),page=Math.min(requested,pages),sort={id:"display_number,id",name:"json_extract(body,'$.name') COLLATE NOCASE,id",new:"created_at DESC,id",recent:"created_at DESC,id"}[url.searchParams.get("sort")||"id"];
  if(!sort)throw new HttpError(400,"排序方式无效");
- const rows=view==="library"||view==="all"?(await query(env,"SELECT "+(view==="all"?"*":briefAssetColumns)+" FROM atlas_assets WHERE "+clause+" ORDER BY "+sort+" LIMIT ? OFFSET ?",...args,size,(page-1)*size).all()).results:[];
+ const rows=view==="library"||view==="all"?(await query(env,prefix+"SELECT "+(view==="all"?"*":briefAssetColumns)+matchColumns+" FROM atlas_assets WHERE "+clause+" ORDER BY "+sort+" LIMIT ? OFFSET ?",...bindings,size,(page-1)*size).all()).results:[];
  const draftResult=extras?await draftPage(env,owner):null;
  const recycleWhere="COALESCE(json_extract(body,'$.backupPending'),'')='' AND owner_id=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.cancelPending'),0)=0";
  const recycleTotal=view==="recycle"||view==="all"?(await query(env,"SELECT COUNT(*) n FROM atlas_assets WHERE "+recycleWhere,owner).first()).n:0;
@@ -40,7 +65,7 @@ async function pagedLibrary(env,owner,url){
  const collections=view==="all"?(await query(env,"SELECT * FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' LIMIT 100",owner).all()).results:[];
  let supplemental={};if(extras){const ps=(await query(env,"SELECT p.*,(SELECT COUNT(*) FROM atlas_assets a WHERE a.owner_id=p.owner_id AND a.deleted_at IS NULL AND COALESCE(json_extract(a.body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(a.body,'$.relatedAssetIdentity'),'')='' AND (json_extract(a.body,'$.projectName')=p.name OR EXISTS(SELECT 1 FROM json_each(a.body,'$.projectNames') WHERE value=p.name))) assetCount FROM atlas_projects p WHERE p.owner_id=? ORDER BY p.created_at",owner).all()).results,cfg=await modelConfig(env,owner),pending=await query(env,"SELECT EXISTS(SELECT 1 FROM atlas_assets WHERE owner_id IS NULL) n").first();
  supplemental={drafts:draftResult.drafts,draftCursor:draftResult.nextCursor,labels:await registry(env,owner),projects:ps.map(p=>({...p,isSystem:SYSTEM_COLLECTIONS.includes(p.name)})),analysisEnabled:!!env.AI_CONFIG_KEY&&!!cfg,modelConfig:publicConfig(cfg),migrationPending:!!pending.n};}
- return json({roles:rows.map(view==="all"?bodyRole:briefRole),collections:collections.map(bodyRole),recycle:recycle.map(briefRole),pagination:view==="recycle"?{page:recyclePage,size,total:recycleTotal,pages:recyclePages}:{page,size,total,pages},...supplemental});
+ return json({roles:rows.map(row=>({...((view==="all"?bodyRole:briefRole)(row)),...(row.matchChild?{matchedChild:row.matchChild,matchedCount:row.matchCount}:{})})),collections:collections.map(bodyRole),recycle:recycle.map(briefRole),pagination:view==="recycle"?{page:recyclePage,size,total:recycleTotal,pages:recyclePages}:{page,size,total,pages},...supplemental});
 }
 async function assetDetail(env,owner,identity,cursor=""){
  if(typeof cursor!=="string"||cursor.length>100)throw new HttpError(400,"游标无效");

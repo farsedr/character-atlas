@@ -7,7 +7,7 @@
 
  const interval = 5000;
  const requestLibrary = refresh;
- let timer, pending, composing = false, retryDelay = interval;
+ let timer, pending, checkingDetail=false, composing = false, retryDelay = interval;
 
  // Older releases also refresh on a 30-second timer. Reuse the pending read
  // only if a subsequent caller still wants the same account, query and data revision.
@@ -52,6 +52,14 @@
  }
  async function check() {
   if (document.hidden || navigator.onLine === false) return;
+  if (state.user && document.querySelector("#modal[open] [data-watch-revision]") && typeof checkOpenAssetRevision==="function") {
+   if(checkingDetail)return;
+   checkingDetail=true;
+   try { await checkOpenAssetRevision(); retryDelay=interval; }
+   catch { retryDelay=Math.min(retryDelay*2,60000); }
+   finally { checkingDetail=false; schedule(retryDelay); }
+   return;
+  }
   if (!state.user || pending || loadingLibraryURL || busyInterface()) {
    schedule();
    return;

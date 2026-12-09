@@ -202,9 +202,42 @@ async function exercise() {
    assert.equal(result.status,200,JSON.stringify(result.body));
    return result.body.role;
   };
+  assert.match(await run(desktop,'document.querySelector("#syncStatus").textContent'),/上次同步/);
+  await run(browser,'document.querySelector(".cover[data-detail]").click()');
+  await until(()=>run(browser,'!!document.querySelector("#editRole")'),'browser detail');
+  await run(browser,'document.querySelector("#editRole").click();document.querySelector("#editForm [name=name]").value="unsaved-local"');
   const changed=await edit(desktop,record,'Desktop-renamed');
   browser.focus();
+  await until(()=>run(browser,'document.querySelector("#editForm [data-watch-revision]")?.hidden===false'),'remote revision notice while editing');
+  assert.equal(await run(browser,'document.querySelector("#editForm [name=name]").value'),'unsaved-local');
+  await run(browser,'window.confirm=()=>true;document.querySelector("[data-watch-revision]").click()');
+  await until(()=>run(browser,'document.querySelector(".dialog-head h2")?.textContent==="Desktop-renamed"'),'load renamed asset on request');
+  await run(browser,'document.querySelector("#closeModal").click()');
   const outbound=await until(()=>rendered(browser,'Desktop-renamed'),'desktop rename to render in browser');
+  // Create two children from the web session, then use the desktop search UI.
+  for(const name of ['侧脸甲','侧脸乙']){
+   const status=await run(browser,`(async()=>{
+    const f=new FormData();f.append('file',await(await fetch('/icon-192.png')).blob(),'child.png');
+    f.append('preview',new Blob([new Uint8Array([255,216,255,224,0,0])],{type:'image/jpeg'}),'preview.jpg');
+    f.append('allowDuplicate','1');f.append('namingMode','custom');f.append('name',${JSON.stringify(name)});
+    f.append('relatedAssetIdentity',${JSON.stringify(record.identity)});
+    return (await fetch('/api/assets',{method:'POST',body:f})).status;
+   })()`);assert.equal(status,201);
+  }
+  const search=async term=>run(desktop,'(()=>{const s=document.querySelector("#search");s.value='+JSON.stringify(term)+';s.dispatchEvent(new Event("input"))})()');
+  await search('侧脸甲');
+  await until(()=>run(desktop,'document.querySelector(".card-body button[data-detail]")?.textContent==="命中 1 张子图"'),'single child search');
+  assert.equal(await run(desktop,'document.querySelectorAll(".card").length'),1);
+  await run(desktop,'document.querySelector(".cover[data-detail]").click()');
+  await until(()=>run(desktop,'document.querySelector(".dialog-head h2")?.textContent==="侧脸甲"'),'open matching child');
+  await run(desktop,'document.querySelector("#closeModal").click()');
+  await search('侧脸');
+  await until(()=>run(desktop,'!!document.querySelector("[data-matches]")'),'grouped matches');
+  await run(desktop,'document.querySelector("[data-matches]").click()');
+  await until(()=>run(desktop,'document.querySelectorAll("#matchedChildren button").length===2'),'both children selectable');
+  await run(desktop,'[...document.querySelectorAll("#matchedChildren button")].find(b=>b.textContent==="侧脸乙").click()');
+  await until(()=>run(desktop,'document.querySelector(".dialog-head h2")?.textContent==="侧脸乙"'),'choose second child');
+  await run(desktop,'document.querySelector("#closeModal").click()');await search('');
   // Exercise the real upload dialog's change + save path with an in-memory File.
   await run(desktop,'document.querySelector("#uploadButton").click()');
   await until(()=>run(desktop,'!!document.querySelector("#fileInput")'),'upload dialog',5000);

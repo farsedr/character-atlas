@@ -15,6 +15,24 @@ let main=await upload(),second=await upload('第二张'),child=await upload('集
 const route=r=>'/api/assets/'+r.id+'?v='+r.identity,ref=r=>({identity:r.identity,revision:r.revision});
 assert.equal(child.name,'集合');assert.notEqual(main.name,child.name);
 child=(await ok(route(child),{...child,name:'独立子图',analysisLocks:['name']},'PATCH')).role;assert.equal((await detail(child)).name,'独立子图');
+const searchUrl=(q,filters={},extra={})=>'/api/library?'+new URLSearchParams({view:'library',extras:'0',q,filters:JSON.stringify(filters),...extra});
+const tag={dimension:'style',name:'侧面剪影'};
+child=(await ok(route(child),{...child,tags:[tag]},'PATCH')).role;
+for(const url of [searchUrl('独立子图'),searchUrl(tag.name),searchUrl('',{style:tag.name})]){
+ const found=await ok(url);
+ assert.equal(found.pagination.total,1);assert.equal(found.roles[0].identity,main.identity);
+ assert.equal(found.roles[0].matchedCount,1);assert.equal(found.roles[0].matchedChild,child.identity);
+ assert.equal((await detail({identity:found.roles[0].matchedChild})).name,'独立子图');
+ assert.equal((await ok(url,undefined,'GET',otherCookie)).pagination.total,0);
+}
+assert.equal((await ok(searchUrl(second.name,{style:tag.name}))).pagination.total,0);
+assert.equal((await ok(searchUrl('',{},{}))).pagination.total,2);
+const sibling=await upload('独立子图二',main);
+const matches=await ok(searchUrl('独立子图',{}, {matchParent:main.identity}));
+assert.deepEqual(matches.items.map(i=>i.id).sort(),[sibling.identity,child.identity].sort());
+assert.equal((await ok(searchUrl('独立子图'))).roles[0].matchedCount,2);
+assert.equal((await ok('/api/assets/revision?identity='+child.identity)).revision,child.revision);
+assert.equal((await ok('/api/assets/revision?identity='+child.identity,undefined,'GET',otherCookie)).revision,null);
 const childRevision=child.revision,childImageUrl=child.imageUrl;main=(await ok(route(main),{...main,name:'主图改名'},'PATCH')).role;child=await detail(child);assert.equal(child.revision,childRevision);assert.equal(child.imageUrl,childImageUrl);assert.equal(child.name,'独立子图');assert.deepEqual(child.projectNames,main.projectNames);
 const vocab=JSON.parse(fs.readFileSync('skills/image-analysis-taxonomy/taxonomy.json','utf8'));
 const result={taxonomy_version:'1.0.0',shortName:'月下倩影',imagePrompt:'人物位于月光下',summary:'独立分析的图片',collectionNames:['其他分类'],dimensions:Object.fromEntries(vocab.dimensions.map(d=>[d.id,{primary:'unknown',secondary:[],confidence:0,evidence:['证据不足'],uncertain:true}])),analysis_quality:{confidence_overall:.7,visible_evidence:[],uncertain_points:[],conflicting_tags:[],missing_dimensions:[],proposed_tags:[]}};

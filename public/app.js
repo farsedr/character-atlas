@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>
 const state={user:null,roles:[],collections:[],drafts:[],labels:[],projects:[],recycle:[],view:"library",filters:{},filtersExpanded:false,selected:new Set(),recycleSelected:new Set(),page:1,analysisEnabled:false,authMode:"login",editTags:[]};
 let uploadSession=new AbortController();
 function stopUploadSession(){
- uploadSession.abort();
+ flushTaskReceipts();uploadSession.abort();
  backgroundBaidu=null;
  for(const job of uploadJobs.values())for(const item of job.items)if(item.previewUrl)URL.revokeObjectURL?.(item.previewUrl);
  uploadJobs.clear();
@@ -114,7 +114,7 @@ function authMode(mode){
  if(mode==="login"&&remembered)$("#authForm").elements.email.value=remembered.email||"";
  if(mode==="login"&&remembered)restoreRememberedLogin();
 }
-async function loginReady(user){stopUploadSession();uploadSession=new AbortController();state.user=user;globalThis.resumeBaiduBackup?.();loadCodexPreference();if(globalThis.atlasDesktop)pairDesktopModel();state.filters={};state.selected.clear();state.view="library";$("#authScreen").hidden=true;$("#app").hidden=false;$("#userName").textContent=user.name+" · "+user.email;await refresh()}
+async function loginReady(user){stopUploadSession();uploadSession=new AbortController();state.user=user;restoreTaskReceipts(user.id);updateSyncLabel(null);globalThis.resumeBaiduBackup?.();loadCodexPreference();if(globalThis.atlasDesktop)pairDesktopModel();state.filters={};state.selected.clear();state.view="library";$("#authScreen").hidden=true;$("#app").hidden=false;$("#userName").textContent=user.name+" · "+user.email;await refresh()}
 function recoveryDialog(code){
  modal("请保存账号恢复代码",'<p class="note">这是你的独立账号恢复凭据，仅本次显示。请保存到密码管理器。忘记密码后可用邮箱和此代码恢复账号。它不会发送到邮箱，也不要分享给其他人。</p><p class="code">'+esc(code)+'</p><div class="dialog-actions"><button id="copyRecovery">复制代码</button><button id="savedRecovery" class="primary">我已保存</button></div>');
  $("#copyRecovery").onclick=async()=>{try{await navigator.clipboard.writeText(code);toast("已复制")}catch{toast("请选择代码并手动复制")}};
@@ -128,6 +128,39 @@ $("#authForm").onsubmit=async e=>{
 };
 document.querySelectorAll("[data-auth]").forEach(b=>b.onclick=()=>authMode(b.dataset.auth));
 let libraryRequest=0,loadedLibraryURL="",loadingLibraryURL="",libraryAbort=null;
+let lastLibrarySync="";
+function updateSyncLabel(result){
+ const label=$("#syncStatus");if(!label)return;
+ if(result===null)lastLibrarySync="";
+ if(result==="success")lastLibrarySync=new Date().toLocaleTimeString("zh-CN",{hour12:false});
+ const prefix=navigator.onLine===false?"已离线":result==="error"?"同步失败":"";
+ label.textContent=[prefix,lastLibrarySync?"上次同步 "+lastLibrarySync:""].filter(Boolean).join(" · ");
+}
+window.addEventListener("offline",()=>updateSyncLabel("offline"));
+function watchAssetRevision(role,container,editing=false){
+ if(!role.identity||role.uploadDraft||role.deletedAt||!container)return;
+ const button=document.createElement("button");
+ button.type="button";button.className="text-button";button.hidden=true;
+ button.dataset.watchRevision=String(role.revision);button.dataset.identity=role.identity;
+ container.prepend(button);
+ button.onclick=()=>{
+  if(editing&&!confirm("载入云端版本将放弃当前未保存的修改，继续吗？"))return;
+  if(button.dataset.removed){$("#modal").close();refresh(true);return}
+  details(role);
+ };
+}
+async function checkOpenAssetRevision(){
+ const button=$("#modal[open] [data-watch-revision]");
+ if(!button||!button.hidden)return;
+ const owner=state.user?.id,session=uploadSession;
+ const result=await api("/api/assets/revision?identity="+encodeURIComponent(button.dataset.identity),{signal:session.signal});
+ if(!button.isConnected||!$("#modal").open||session.signal.aborted||state.user?.id!==owner)return;
+ if(result.revision===null||result.revision!==Number(button.dataset.watchRevision)){
+  if(result.revision===null)button.dataset.removed="1";
+  button.textContent=result.revision===null?"此素材已移除 · 返回图库":"此素材有更新 · 载入新版";
+  button.hidden=false;
+ }
+}
 function libraryPaintState(){return JSON.stringify([state.roles,state.labels,state.projects,state.recycle,state.pagination,state.analysisEnabled,state.modelConfig])}
 function libraryURL(){return "/api/library?"+new URLSearchParams({view:state.view,page:String(state.page),size:String(galleryPageSize()),q:$("#search").value.trim(),project:$("#projectFilter").value,sort:$("#sort").value,filters:JSON.stringify(state.filters)})}
 async function refresh(silent=false,{background=false}={}){
@@ -139,11 +172,12 @@ async function refresh(silent=false,{background=false}={}){
  if(background&&document.querySelector("#modal[open], #filterPopover"))return;
  if(extras&&mutation===libraryMutation)libraryExtrasUpdated=Date.now();
  if(r.draftCursor!==undefined)state.draftCursor=r.draftCursor;loadedLibraryURL=path;state.serverPagination=!!r.pagination;state.pagination=r.pagination;
- Object.assign(state,{roles:r.roles,collections:r.collections||[],drafts:r.drafts??state.drafts,labels:r.labels?r.labels.map(t=>({...t,groupName:tagGroup(ATLAS.taxonomy,t)})):state.labels,projects:r.projects??state.projects,recycle:r.recycle||[],analysisEnabled:r.analysisEnabled??state.analysisEnabled,modelConfig:r.modelConfig===undefined?state.modelConfig:r.modelConfig});restoreUploadJobs({...r,drafts:state.drafts});if(r.pagination)state.page=r.pagination.page;
+ Object.assign(state,{roles:r.roles,collections:r.collections||[],drafts:r.drafts??state.drafts,labels:r.labels?r.labels.map(t=>({...t,groupName:tagGroup(ATLAS.taxonomy,t)})):state.labels,projects:r.projects??state.projects,recycle:r.recycle||[],analysisEnabled:r.analysisEnabled??state.analysisEnabled,modelConfig:r.modelConfig===undefined?state.modelConfig:r.modelConfig});restoreUploadJobs(r);if(r.pagination)state.page=r.pagination.page;
  const valid=new Set(state.roles.map(r=>r.identity));for(const id of state.selected)if(!valid.has(id))state.selected.delete(id);
  const recycled=new Set(state.recycle.map(r=>r.identity));for(const id of state.recycleSelected)if(!recycled.has(id))state.recycleSelected.delete(id);
+ updateSyncLabel("success");
  if(previousPath!==path||before!==libraryPaintState())render();if(r.migrationPending){libraryExtrasUpdated=0;setTimeout(()=>refresh(true),1000)}if(!silent)toast(r.migrationPending?"正在同步现有素材，请稍候…":"已同步云端数据");
- }catch(e){if(e.name!=="AbortError"&&request===libraryRequest){if(!background)toast(e.message);return false}}finally{if(request===libraryRequest)loadingLibraryURL=""}
+ }catch(e){if(e.name!=="AbortError"&&request===libraryRequest){updateSyncLabel("error");if(!background)toast(e.message);return false}}finally{if(request===libraryRequest)loadingLibraryURL=""}
 }
 refresh.supportsBackground = true;
 function roleProjects(r){return r.projectNames||[r.projectName||"未分组"]}
@@ -186,7 +220,29 @@ window.addEventListener("resize",()=>{const next=galleryPageSize();if(next===pre
 function setTextSelection(button,selected,mixed=false){button.setAttribute("aria-pressed",String(selected));button.classList.toggle("is-selected",selected);button.classList.toggle("is-partial",mixed)}
 function selection(){const list=visibleGalleryRoles();$("#selectedCount").textContent="已选 "+state.selected.size+" 项";$("#deleteButton").disabled=!state.selected.size;$("#downloadButton").disabled=!state.selected.size||!!state.downloadBusy;if($("#batchEditButton"))$("#batchEditButton").disabled=!state.selected.size;setTextSelection($("#selectAll"),!!list.length&&list.every(r=>state.selected.has(r.identity)),state.selected.size>0&&!list.every(r=>state.selected.has(r.identity)))}
 function card(r,recycle=false){
- const html='<article class="card '+(state.selected.has(r.identity)?"selected":"")+'"><input type="checkbox" class="select-card" data-select="'+r.identity+'" '+(state.selected.has(r.identity)?"checked":"")+' aria-label="选择'+esc(r.name)+'"><img class="cover" src="'+esc(r.thumbnailUrl||r.imageUrl)+'" loading="lazy" decoding="async" alt="'+esc(r.name)+'" data-detail="'+r.identity+'"><div class="card-body"><span class="card-id">'+r.id+'</span><h3 title="'+esc(r.name)+'" data-detail="'+r.identity+'">'+esc(r.name)+'</h3><p class="card-description">'+esc(r.description||"等待一份关于它的描述。")+'</p><div class="chips">'+r.tags.slice(0,8).map(t=>'<span class="chip" title="'+esc(ATLAS.taxonomy.find(d=>d.id===t.dimension)?.name||"")+'">'+esc(t.name)+'</span>').join("")+'</div><div class="card-meta"><span>'+esc(roleProjects(r).join("、"))+'</span><span>'+size(r.size)+'</span></div>'+(recycle?'':'<div class="card-actions"><a href="'+esc(r.downloadUrl)+'" download>下载</a><button type="button" data-edit="'+esc(r.identity)+'">编辑</button><button type="button" class="danger" data-delete="'+esc(r.identity)+'">删除</button></div>')+'</div></article>';return recycle?html.replace('data-select="'+r.identity+'"','data-recycle-select="'+r.identity+'"').replace('class="card '+(state.selected.has(r.identity)?"selected":"")+'"','class="card '+(state.recycleSelected.has(r.identity)?"selected":"")+'"').replace(' '+(state.selected.has(r.identity)?"checked":"")+' aria-label',' '+(state.recycleSelected.has(r.identity)?"checked":"")+' aria-label').replace('</div></article>',(r.purgeError?'<p class="error">'+esc(r.purgeError)+'</p>':'')+'<div class="card-actions recycle-actions"><button type="button" data-restore="'+esc(r.identity)+'" '+(r.purgePending?'disabled':'')+'>恢复素材</button><button class="danger" data-purge="'+esc(r.identity)+'">删除素材</button></div></div></article>'):html;
+ const detailId=esc(r.matchedChild||r.identity);
+ const matchLink=r.matchedChild?'<button type="button" class="text-button" data-'+(r.matchedCount>1?"matches":"detail")+'="'+(r.matchedCount>1?esc(r.identity):detailId)+'">命中 '+Number(r.matchedCount)+' 张子图</button>':'';
+ const html='<article class="card '+(state.selected.has(r.identity)?"selected":"")+'"><input type="checkbox" class="select-card" data-select="'+r.identity+'" '+(state.selected.has(r.identity)?"checked":"")+' aria-label="选择'+esc(r.name)+'"><img class="cover" src="'+esc(r.thumbnailUrl||r.imageUrl)+'" loading="lazy" decoding="async" alt="'+esc(r.name)+'" data-detail="'+detailId+'"><div class="card-body"><span class="card-id">'+r.id+'</span>'+matchLink+'<h3 title="'+esc(r.name)+'" data-detail="'+detailId+'">'+esc(r.name)+'</h3><p class="card-description">'+esc(r.description||"等待一份关于它的描述。")+'</p><div class="chips">'+r.tags.slice(0,8).map(t=>'<span class="chip" title="'+esc(ATLAS.taxonomy.find(d=>d.id===t.dimension)?.name||"")+'">'+esc(t.name)+'</span>').join("")+'</div><div class="card-meta"><span>'+esc(roleProjects(r).join("、"))+'</span><span>'+size(r.size)+'</span></div>'+(recycle?'':'<div class="card-actions"><a href="'+esc(r.downloadUrl)+'" download>下载</a><button type="button" data-edit="'+esc(r.identity)+'">编辑</button><button type="button" class="danger" data-delete="'+esc(r.identity)+'">删除</button></div>')+'</div></article>';return recycle?html.replace('data-select="'+r.identity+'"','data-recycle-select="'+r.identity+'"').replace('class="card '+(state.selected.has(r.identity)?"selected":"")+'"','class="card '+(state.recycleSelected.has(r.identity)?"selected":"")+'"').replace(' '+(state.selected.has(r.identity)?"checked":"")+' aria-label',' '+(state.recycleSelected.has(r.identity)?"checked":"")+' aria-label').replace('</div></article>',(r.purgeError?'<p class="error">'+esc(r.purgeError)+'</p>':'')+'<div class="card-actions recycle-actions"><button type="button" data-restore="'+esc(r.identity)+'" '+(r.purgePending?'disabled':'')+'>恢复素材</button><button class="danger" data-purge="'+esc(r.identity)+'">删除素材</button></div></div></article>'):html;
+}
+function showChildMatches(parent){
+ const query=libraryURL();
+ modal("命中的子图",'<div id="matchedChildren"></div><button type="button" id="moreMatches">加载更多</button>');
+ const list=$("#matchedChildren"),more=$("#moreMatches");
+ let cursor="";
+ async function load(){
+  more.disabled=true;
+  try{
+   const page=await api(query+"&matchParent="+encodeURIComponent(parent)+"&after="+encodeURIComponent(cursor));
+   if(!list.isConnected)return;
+   for(const item of page.items){
+    const button=document.createElement("button");button.type="button";button.textContent=item.name;
+    button.onclick=()=>details({identity:item.id});list.append(button);
+   }
+   cursor=page.next;more.hidden=!cursor;
+   if(!list.children.length)list.textContent="暂无匹配的子图";
+  }catch(e){if(list.isConnected)toast(e.message)}finally{more.disabled=false}
+ }
+ more.onclick=load;load();
 }
 function render(){
  if(state.serverPagination&&loadedLibraryURL!==libraryURL()){if(loadingLibraryURL!==libraryURL())refresh(true);return}
@@ -220,6 +276,7 @@ function details(r,uploadContext=null){if(state.serverPagination&&r.identity){lo
 function renderDetails(r,uploadContext=null){
  modal(r.name,'<div class="detail-grid"><div class="detail-media"><button type="button" class="detail-image-trigger" id="enlargeImage" aria-label="放大素材图片"><img class="detail-image" src="'+esc(r.imageUrl)+'" alt="'+esc(r.name)+'"></button></div><div class="detail-copy" tabindex="0" aria-label="素材详情文字"><p class="eyebrow">'+(r.relatedAssetIdentity?'':r.id)+'</p><p>'+esc(r.description||"尚未添加描述")+'</p>'+groupedTags(r.tags)+'<dl class="info-grid">'+[["灵感集",roleProjects(r).join("、")],["分辨率",resolution(r)],["大小",size(r.size)],["时间",date(r.createdAt)]].map(([n,v])=>'<div><dt>'+n+'</dt><dd>'+esc(v)+'</dd></div>').join("")+'</dl>'+(r.deletedAt?"":analysisModelSelect("detailAnalysisModel"))+'<div class="prompt-heading"><h3>提示词</h3><button type="button" id="copyPrompt" '+(!r.generationPrompt?.trim()?'disabled':'')+'>复制</button></div><p class="prompt">'+esc(r.generationPrompt||"未填写；分析图片后自动生成中文提示词")+'</p><div class="dialog-actions"><a href="'+esc(r.downloadUrl)+'" download>下载原图</a>'+(r.deletedAt?'':'<button id="editRole">编辑</button><button id="analyzeRole" '+(!canAnalyze()?"disabled":"")+'>分析标签</button>')+'</div><p class="muted small">模型仅添加固定类别下的子标签。子标签由模型根据图片生成；手动标签和已填写的提示词会保留。</p><p id="detailError" class="error"></p></div></div>');
  $("#modal").dataset.kind="asset-detail";
+ if(!uploadContext)watchAssetRevision(r,$("#modal .detail-copy"));
  if(r.uploadDraft&&r.uploadMode==='collection')$('#modal .detail-copy>.eyebrow').textContent='';
  if(!r.deletedAt&&r.identity){if(!(r.uploadDraft&&r.uploadMode==='collection'))wireRelatedAssets(r,uploadContext);wireProDetail(r,uploadContext);}
  $("#enlargeImage").onclick=()=>enlargeImage(r);
@@ -278,6 +335,7 @@ function wireManualTags(errorSelector){
 function editRole(r,uploadContext=null){
  state.editTags=r.tags.map(t=>({...t}));
  modal("编辑素材",'<form id="editForm"><div class="row"><label>素材名<input name="name" value="'+esc(r.name)+'" required maxlength="180"></label><div><label>灵感集</label>'+projectPicker("editProjects",roleProjects(r))+'</div></div>'+projectList()+'<label>描述<textarea name="description" maxlength="1200">'+esc(r.description)+'</textarea></label><label>提示词<textarea name="generationPrompt" maxlength="12000">'+esc(r.generationPrompt)+'</textarea></label><h3>标签</h3><div id="editTags" class="editor-tags"></div>'+tagAdder()+'<p class="form-note">输入或选择子标签，按 Enter 或点击添加。直接保存也会收录输入的新标签。点击已有标签可移除。</p><p id="formError" class="error"></p><div class="dialog-actions">'+analysisModelSelect("editAnalysisModel")+'<button type="button" id="editAnalyze" '+(!canAnalyze()?"disabled":"")+'>模型分析</button><button class="primary" id="saveRole">保存</button></div></form>');wireTagOptions();
+ if(!uploadContext)watchAssetRevision(r,$("#editForm"),true);
  if(uploadContext){$("#closeModal").onclick=()=>{uploadContext.item.editing=false;$("#modal").close()};$("#editAnalyze").hidden=true;const modelField=$("#editAnalysisModel")?.closest("label");if(modelField)modelField.hidden=true;$("#saveRole").textContent="应用编辑";const note=document.createElement("p");note.className="form-note";note.textContent="编辑只更新这张素材的草稿，返回任务后点击保存才进入素材库。";$("#editForm").prepend(note);const back=document.createElement("button");back.type="button";back.textContent="返回任务";back.onclick=()=>openUploadTask(uploadContext.job);$("#saveRole").before(back)}
  wireProjects("editProjects");wireAnalysisLocks(r);
  const commitPendingTag=wireManualTags("#formError");
@@ -289,7 +347,7 @@ function newProject(){modal("新建灵感集",'<form id="projectForm"><label>灵
 $("#content").addEventListener("submit",e=>{if(e.target.id!=="pageJumpForm")return;e.preventDefault();const input=$("#pageJumpInput"),page=Number(input.value),max=state.serverPagination?state.pagination.pages:Math.max(1,Math.ceil(filtered().length/galleryPageSize()));if(!Number.isInteger(page)||page<1||page>max){input.setCustomValidity("请输入 1 至 "+max+" 的整数页码");input.reportValidity();return}state.page=page;render();window.scrollTo({top:0,behavior:"smooth"})});
 $("#content").addEventListener("input",e=>{if(e.target.id==="pageJumpInput")e.target.setCustomValidity("")});
 $("#content").onclick=async e=>{
- const el=e.target.closest("[data-delete],[data-edit],[data-detail],[data-select],[data-recycle-select],[data-purge],[data-page],[data-restore],[data-add-tag],[data-project]");if(!el)return;
+ const el=e.target.closest("[data-matches],[data-delete],[data-edit],[data-detail],[data-select],[data-recycle-select],[data-purge],[data-page],[data-restore],[data-add-tag],[data-project]");if(!el)return;
  if(el.dataset.recycleSelect){el.checked?state.recycleSelected.add(el.dataset.recycleSelect):state.recycleSelected.delete(el.dataset.recycleSelect);el.closest(".card").classList.toggle("selected",el.checked);recycleSelection()}
  if(el.dataset.purge)purgeDialog([roleByIdentity(el.dataset.purge)]);
  if(el.dataset.restore){const r=roleByIdentity(el.dataset.restore);el.disabled=true;try{await post("/api/assets/restore",{identity:r.identity,revision:r.revision});await refresh(true);toast("素材已恢复")}catch(error){toast(error.message);el.disabled=false}}
@@ -297,7 +355,8 @@ $("#content").onclick=async e=>{
  if(el.dataset.project){state.view="library";$("#projectFilter").value=el.dataset.project;state.page=1;render()}
  if(el.dataset.delete){const r=roleByIdentity(el.dataset.delete);if(r)deleteDialog([r])}
  if(el.dataset.edit){const r=roleByIdentity(el.dataset.edit);if(r)try{editRole(state.serverPagination?await loadDetail(r):r)}catch(error){toast(error.message)}}
- if(el.dataset.detail){const r=roleByIdentity(el.dataset.detail);if(r)details(r)}
+ if(el.dataset.matches){showChildMatches(el.dataset.matches);return}
+ if(el.dataset.detail){const r=roleByIdentity(el.dataset.detail);if(r)details(r);else if(state.serverPagination&&state.roles.some(main=>main.matchedChild===el.dataset.detail))details({identity:el.dataset.detail})}
  if(el.dataset.select){el.checked?state.selected.add(el.dataset.select):state.selected.delete(el.dataset.select);el.closest(".card").classList.toggle("selected",el.checked);selection()}
  if(el.dataset.page){state.page+=Number(el.dataset.page);render();window.scrollTo({top:0,behavior:"smooth"})}
 };
@@ -333,7 +392,8 @@ function uploadItemBusy(item){return !!(item.busy||item.saving||item.role?.analy
 function updateUploadActivity(job){job.active=!!((job.activeRuns||0)||(job.savingCount||0));job.saving=!!job.savingCount}
 function ownedUploadJobs(){return [...uploadJobs.values()].filter(j=>j.owner===state.user?.id)}
 function restoreUploadJobs(library){
- const roles=library.drafts||[];
+ const latest=new Map((library.taskAssets||[]).map(role=>[role.identity,role]));
+ const roles=(library.drafts||[]).map(role=>latest.get(role.identity)||role).filter(role=>role.uploadDraft!==false);
  for(const job of ownedUploadJobs())if(!job.active&&!library.partial){for(const item of job.items)if(!item.saved&&!item.cancelled)reconcileUploadItem(item,library);job.saved=job.items.every(i=>i.saved||i.cancelled);if(job.saved)job.status="处理完成"}
  for(const batch of new Set(roles.map(r=>r.uploadBatch).filter(Boolean))){
   const rows=roles.filter(r=>r.uploadBatch===batch),old=uploadJobs.get(batch);
@@ -343,11 +403,57 @@ function restoreUploadJobs(library){
  }
  if($("#modal").dataset.kind==="background-tasks")paintBackgroundTasks();
 }
+function uploadOutcome(item){
+ if(item.cancelled)return "已取消";
+ if(item.saved)return "已入库";
+ if(uploadItemBusy(item))return "处理中";
+ if(!item.file&&!item.role)return "需重选文件";
+ if(item.error||item.role?.analysisStatus==="failed")return "失败";
+ if(item.duplicate)return "待确认重复";
+ return item.role?"待保存":"待上传";
+}
+function uploadSummary(job){
+ const counts=new Map();
+ for(const item of job.items){const label=uploadOutcome(item);counts.set(label,(counts.get(label)||0)+1)}
+ return ["已入库","待保存","需重选文件","失败","待上传","处理中","待确认重复","已取消"].filter(k=>counts.has(k)).map(k=>k+" "+counts.get(k)+" 张").join(" · ");
+}
+// Keep only task metadata on this device. File bytes must be picked again after reload.
+function writeTaskReceipt(job){
+ clearTimeout(job.receiptTimer);job.receiptTimer=null;
+ if(!currentUpload(job)||!job.started)return;
+ const items=job.items.map(i=>({uploadRequestId:i.uploadRequestId,fileKey:i.fileKey,name:i.name,
+  identity:i.role?.identity,saved:!!i.saved,cancelled:!!i.cancelled,error:i.error||"",edited:!!i.edited}));
+ const record={id:job.id,owner:job.owner,createdAt:job.createdAt,items,auto:job.auto,choice:job.choice,concurrency:job.concurrency,
+  collectionMode:job.collectionMode,relatedAssetIdentity:job.relatedAssetIdentity,mainRequest:job.mainItem?.uploadRequestId,
+  collectionRoot:job.collectionRoot?{identity:job.collectionRoot.identity,name:job.collectionRoot.name}:null};
+ try{localStorage.setItem("atlas-task:"+job.owner+":"+job.id,JSON.stringify(record))}catch{}
+}
+function flushTaskReceipts(){
+ for(const job of uploadJobs.values())if(job.receiptTimer)writeTaskReceipt(job);
+}
+window.addEventListener("pagehide",flushTaskReceipts);
+function restoreTaskReceipts(owner){
+ const prefix="atlas-task:"+owner+":";
+ try{
+  for(const key of Object.keys(localStorage).filter(k=>k.startsWith(prefix))){
+   const record=JSON.parse(localStorage.getItem(key));
+   if(record.owner!==owner||!Array.isArray(record.items))continue;
+   const complete=record.items.every(i=>i.saved||i.cancelled);
+   if(complete&&Date.now()-record.createdAt>7*86400000){localStorage.removeItem(key);continue}
+   const items=record.items.map(i=>({...i,role:i.identity?{identity:i.identity,name:i.name}:null,file:null,
+    status:i.cancelled?"已取消":i.saved?"已入库":i.identity?"等待刷新":"需重选文件"}));
+   const job={...record,items,mainItem:items.find(i=>i.uploadRequestId===record.mainRequest),sessionSignal:uploadSession.signal,
+    started:true,paused:true,restoredIncomplete:!complete,saved:complete,fields:{},tags:[],projects:[],status:complete?"处理完成":"等待继续"};
+   uploadJobs.set(job.id,job);
+  }
+ }catch{}
+}
 function unfinishedItems(job,failedOnly=false){return job.items.filter(i=>(i.role||i.file)&&!i.duplicate&&!i.role?.cancelPending&&!i.saved&&!i.cancelled&&!uploadItemBusy(i)&&(failedOnly?i.role?.analysisStatus==="failed"||i.status==="分析失败":i.role?.analysisStatus!=="done"))}
 async function continueUpload(job,failedOnly=false){if(!currentUpload(job))return;if(!canAnalyze()){toast("请先连接模型或配置 API 模型");return}await syncUploadRoles(job);if(!currentUpload(job))return;job.paused=false;const items=unfinishedItems(job,failedOnly);if(!items.length){toast("没有可继续分析的素材");return}job.auto=true;await runUploadTask(job,true,null,false,{auto:true,resumeItems:items})}
 function wireContinue(job,root){let button=root.querySelector("[data-continue-upload]");if(!button){button=document.createElement("button");button.type="button";button.dataset.continueUpload="";button.textContent="继续未完成";root.querySelector(".dialog-actions")?.prepend(button)}button.hidden=job.active||job.saved||(!job.auto&&!job.paused)||!unfinishedItems(job).length;button.onclick=()=>continueUpload(job)}
 function taskChanged(job){
  if(!currentUpload(job))return;
+ if(job.started&&!job.receiptTimer)job.receiptTimer=setTimeout(()=>writeTaskReceipt(job),150);
  if($("#modal").dataset.kind==="upload-task"&&$("#modal").dataset.taskId===job.id)paintUploadTask(job);
  else if($("#modal").dataset.kind==="background-tasks")paintBackgroundTasks();
 }
@@ -361,14 +467,14 @@ function openUploadTask(job){
  uploadDialog(related,null,job);
 }
 function uploadWindow(job){const pages=Math.max(1,Math.ceil(job.items.length/24));job.page=Math.max(1,Math.min(job.page||1,pages));return {start:(job.page-1)*24,pages}}
-function uploadRows(job){const {start}=uploadWindow(job);return job.items.slice(start,start+24).map((i,index)=>{const n=start+index;return '<div class="task-item"><div class="task-material">'+(i.role?.imageUrl||i.previewUrl?'<img class="task-thumbnail" src="'+esc(i.role?.imageUrl||i.previewUrl)+'" alt="">':'')+'<strong>'+esc(i.role?.name||i.file?.name||i.name)+'</strong><p class="'+(i.error?'error':'form-note')+'">'+esc(i.error||i.status)+'</p></div>'+'<div class="task-item-actions">'+(i.role||i.file?'<button type="button" data-task-detail="'+n+'">查看</button>':'')+(i.duplicate?'<button type="button" data-duplicate-view="'+n+'">查看已有</button><button type="button" data-duplicate-upload="'+n+'">仍然上传</button>':'')+(i.role?.cancelPending?'<button type="button" data-task-cancel="'+n+'">重试取消</button>':i.saved||i.cancelled?'<span class="form-note">'+(i.saved?'已保存':'已取消')+'</span>':'<button type="button" data-task-retry="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested||i.status==="分析完成"||i.role&&!canAnalyze()?'disabled':'')+'>重试</button><button type="button" data-task-analyze="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested||!canAnalyze()?'disabled':'')+'>分析</button><button type="button" data-task-edit="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested?'disabled':'')+'>编辑</button><button type="button" data-task-save="'+n+'" '+(i.saving||i.cancelRequested?'disabled':'')+'>保存</button><button type="button" data-task-cancel="'+n+'" '+(i.saving||i.cancelRequested?'disabled':'')+'>取消</button>')+'</div>'+'</div>'}).join("")}
+function uploadRows(job){const {start}=uploadWindow(job);return job.items.slice(start,start+24).map((i,index)=>{const n=start+index;return '<div class="task-item"><div class="task-material">'+(i.role?.imageUrl||i.previewUrl?'<img class="task-thumbnail" src="'+esc(i.role?.imageUrl||i.previewUrl)+'" alt="">':'')+'<strong>'+esc(i.role?.name||i.file?.name||i.name)+'</strong><p class="'+(i.error?'error':'form-note')+'">'+esc(i.error||i.status)+'</p></div>'+'<div class="task-item-actions">'+(i.role||i.file?'<button type="button" data-task-detail="'+n+'">查看</button>':'')+(uploadOutcome(i)==="需重选文件"?'<button type="button" data-reselect-file="'+n+'">重选文件</button><button type="button" data-task-cancel="'+n+'">取消</button>':(i.duplicate?'<button type="button" data-duplicate-view="'+n+'">查看已有</button><button type="button" data-duplicate-upload="'+n+'">仍然上传</button>':'')+(i.role?.cancelPending?'<button type="button" data-task-cancel="'+n+'">重试取消</button>':i.saved||i.cancelled?'<span class="form-note">'+(i.saved?'已保存':'已取消')+'</span>':'<button type="button" data-task-retry="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested||i.status==="分析完成"||i.role&&!canAnalyze()?'disabled':'')+'>重试</button><button type="button" data-task-analyze="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested||!canAnalyze()?'disabled':'')+'>分析</button><button type="button" data-task-edit="'+n+'" '+(uploadItemBusy(i)||i.cancelRequested?'disabled':'')+'>编辑</button><button type="button" data-task-save="'+n+'" '+(i.saving||i.cancelRequested?'disabled':'')+'>保存</button><button type="button" data-task-cancel="'+n+'" '+(i.saving||i.cancelRequested?'disabled':'')+'>取消</button>'))+'</div>'+'</div>'}).join("")}
 function paintCustomNames(job,form){const names=form.querySelector('#customNames');if(!names)return;if(!job.items.length){names.innerHTML='<label>文件名<input disabled placeholder="选择图片后填写"></label>';return}const {start}=uploadWindow(job);names.innerHTML=job.items.slice(start,start+24).map((entry,n)=>entry.saved||entry.cancelled?'':'<label class="file-row">'+esc(entry.file?.name||entry.role?.filename||entry.name)+'<input data-custom-name="'+(start+n)+'" value="'+esc(entry.name)+'" maxlength="80"></label>').join('');names.querySelectorAll('[data-custom-name]').forEach(input=>input.oninput=()=>{const item=job.items[Number(input.dataset.customName)];if(item&&!item.edited)item.name=input.value})}
 function paintInlineUpload(job){
  const form=job.formNode,body=form.querySelector("#uploadTaskBody"),list=form.querySelector("#fileList");body.dataset.running=String(job.active);paintCustomNames(job,form);
  const template=document.createElement("div");template.innerHTML=uploadRows(job);[...template.children].forEach((node,n)=>{let row=list.children[n];if(!row){row=document.createElement("div");row.className="task-item";list.append(row)}row.innerHTML=node.innerHTML});while(list.children.length>template.children.length)list.lastElementChild.remove();
- const ready=job.items.filter(i=>i.role).length,done=job.items.filter(i=>i.status==="分析完成").length,failed=job.items.filter(i=>i.error).length;
+ const ready=job.items.filter(i=>i.role).length,done=job.items.filter(i=>i.status==="分析完成").length;
  $("#fileSummary").textContent="已选择 "+job.items.filter(i=>!i.cancelled).length+" 张图片 · "+size(job.items.reduce((n,i)=>n+(i.file?.size||i.role?.size||0),0));
- $("#uploadProgress").hidden=!job.started;$("#uploadProgress").textContent=job.status+" · 已准备 "+ready+" / "+job.items.length+" 张 · 分析完成 "+done+" 张 · 失败 "+failed+" 张";$("#uploadError").textContent=job.error||"";
+ $("#uploadProgress").hidden=!job.started;$("#uploadProgress").textContent="已准备 "+ready+" / "+job.items.length+" 张"+(job.auto?" · 分析完成 "+done+" 张":"")+" · "+uploadSummary(job);$("#uploadError").textContent=job.error||"";
  const storageBlocked=form.dataset.baiduStorageBlocked==="true";
  for(const el of form.querySelectorAll("#groupingMode,#namingMode,#autoAnalyze,#uploadProjects input,#uploadProjects button,[data-custom-name]"))el.disabled=job.active||job.saving;
  for(const el of form.querySelectorAll("#chooseFiles,#chooseFolder"))el.disabled=storageBlocked||job.active||job.saving;
@@ -382,6 +488,9 @@ function wireUploadActions(job,body){
  const root=job.formNode&&$("#uploadForm")===job.formNode?job.formNode:body,{pages}=uploadWindow(job);root.querySelector(".upload-task-pagination")?.remove();
  if(pages>1){const nav=document.createElement("nav");nav.className="upload-task-pagination dialog-actions";nav.innerHTML='<button type="button" data-upload-prev '+(job.page===1?'disabled':'')+'>上一页</button><span>'+job.page+' / '+pages+' · 共 '+job.items.length+' 张</span><button type="button" data-upload-next '+(job.page===pages?'disabled':'')+'>下一页</button>';root.querySelector(".task-items").after(nav);nav.querySelector('[data-upload-prev]').onclick=()=>{job.page--;paintUploadTask(job)};nav.querySelector('[data-upload-next]').onclick=()=>{job.page++;paintUploadTask(job)}}
 
+ body.querySelectorAll("[data-reselect-file]").forEach(button=>button.onclick=()=>{
+  job.reselectItem=job.items[Number(button.dataset.reselectFile)];job.formNode.querySelector("#fileInput").click();
+ });
  body.querySelectorAll("[data-duplicate-upload]").forEach(b=>b.onclick=()=>{const item=job.items[Number(b.dataset.duplicateUpload)];item.allowDuplicate=true;item.duplicate=null;item.error="";job.begin?job.begin(!!item.duplicateDirect,item,true):runUploadTask(job,true,item)});body.querySelectorAll("[data-duplicate-view]").forEach(b=>b.onclick=()=>details(job.items[Number(b.dataset.duplicateView)].duplicate));
  body.querySelectorAll("[data-task-detail]").forEach(b=>b.onclick=async()=>{const item=job.items[Number(b.dataset.taskDetail)];try{if(item.role)await syncUploadRoles(job,item);details(item.role||pendingUploadRole(item,job),{job,item})}catch(error){toast(error.message)}});
 
@@ -475,7 +584,7 @@ async function discardUploadTask(job){
  if(!currentUpload(job))return;
  try{
   const result=await post("/api/upload-batches",{batch:job.id,action:"cancel"},job.sessionSignal||uploadSession.signal);if(result.failed)throw new Error("部分临时数据清理失败，请再次点击取消");
-  job.items=[];uploadJobs.delete(job.id);if($("#modal").dataset.kind==="upload-task"&&$("#modal").dataset.taskId===job.id)$("#modal").close();else if($("#modal").dataset.kind==="background-tasks")paintBackgroundTasks();await refresh(true);toast("本次上传已取消，临时数据已清理，不进入回收站");
+  clearTimeout(job.receiptTimer);job.receiptTimer=null;try{localStorage.removeItem("atlas-task:"+job.owner+":"+job.id)}catch{}job.items=[];uploadJobs.delete(job.id);if($("#modal").dataset.kind==="upload-task"&&$("#modal").dataset.taskId===job.id)$("#modal").close();else if($("#modal").dataset.kind==="background-tasks")paintBackgroundTasks();await refresh(true);toast("本次上传已取消，临时数据已清理，不进入回收站");
  }catch(error){job.cancelRequested=false;job.error=error.message;job.status="取消未完成";taskChanged(job)}
 }
 async function saveUploadTask(job,onlyItem=null){
@@ -507,7 +616,7 @@ async function loadMoreDrafts(){const button=$("#moreDrafts"),owner=state.user?.
 function paintBackgroundTasks(){
  const body=$("#backgroundTasksBody");if(!body)return;
  const jobs=ownedUploadJobs().sort((a,b)=>Number(b.active)-Number(a.active)||b.createdAt-a.createdAt);
- body.innerHTML='<p class="form-note">收起任务窗口不影响处理。分析完成后仍需点击保存；取消只删除该批次临时数据。</p>'+jobs.map(j=>{const completed=j.items.filter(i=>i.status==="分析完成").length,failed=j.items.filter(i=>i.error).length,pending=j.auto?j.items.filter(i=>!i.cancelled&&i.status!=="分析完成"&&!i.error).length:0;return '<div class="task-item"><div><strong>'+esc(new Date(j.createdAt).toLocaleString("zh-CN"))+' · '+j.items.length+' 张素材</strong><p class="form-note">'+(j.auto?'模型分析 · 等待 '+pending+' · 完成 '+completed+' · 失败 '+failed:esc(j.status))+'</p></div><button type="button" data-open-upload="'+esc(j.id)+'">查看任务</button></div>'}).join("")+(jobs.length?'':'<p class="muted">暂无上传任务</p>')+(backgroundBaidu?.primaryStorage==="baidu"?[]:backgroundBaidu?.tasks||[]).map(t=>'<div class="task-item"><div><p class="form-note">网盘备份 · 等待 '+(t.counts.pending||0)+' · 完成 '+(t.counts.done||0)+' · 失败 '+(t.counts.failed||0)+'</p>'+(t.createdAt?'<p class="form-note">'+esc(new Date(t.createdAt).toLocaleString("zh-CN"))+'</p>':'')+'</div><button type="button" data-backup-task="'+esc(t.id)+'">查看备份</button></div>').join('')+'<div class="dialog-actions"><button type="button" id="refreshTasks">刷新任务</button>'+(state.draftCursor?'<button id="moreDrafts">加载更多草稿</button>':'')+'</div>';
+ body.innerHTML='<p class="form-note">收起任务窗口不影响处理。分析完成后仍需点击保存；取消只删除该批次临时数据。</p>'+jobs.map(j=>{return '<div class="task-item"><div><strong>'+esc(new Date(j.createdAt).toLocaleString("zh-CN"))+' · '+j.items.length+' 张素材</strong><p class="form-note">'+esc(uploadSummary(j))+'</p></div><button type="button" data-open-upload="'+esc(j.id)+'">查看任务</button></div>'}).join("")+(jobs.length?'':'<p class="muted">暂无上传任务</p>')+(backgroundBaidu?.primaryStorage==="baidu"?[]:backgroundBaidu?.tasks||[]).map(t=>'<div class="task-item"><div><p class="form-note">网盘备份 · 等待 '+(t.counts.pending||0)+' · 完成 '+(t.counts.done||0)+' · 失败 '+(t.counts.failed||0)+'</p>'+(t.createdAt?'<p class="form-note">'+esc(new Date(t.createdAt).toLocaleString("zh-CN"))+'</p>':'')+'</div><button type="button" data-backup-task="'+esc(t.id)+'">查看备份</button></div>').join('')+'<div class="dialog-actions"><button type="button" id="refreshTasks">刷新任务</button>'+(state.draftCursor?'<button id="moreDrafts">加载更多草稿</button>':'')+'</div>';
  body.querySelectorAll("[data-open-upload]").forEach(b=>b.onclick=()=>openUploadTask(uploadJobs.get(b.dataset.openUpload)));$("#refreshTasks").onclick=showBackgroundTasks;if($("#moreDrafts"))$("#moreDrafts").onclick=loadMoreDrafts;body.querySelectorAll("[data-backup-task]").forEach(b=>b.onclick=()=>baiduDialog(b.dataset.backupTask));
 }
 async function showBackgroundTasks(){
@@ -544,12 +653,19 @@ const concurrencyField=document.createElement("label");concurrencyField.innerHTM
   for(const input of job.formNode.querySelectorAll("[data-custom-name]")){const item=job.items[Number(input.dataset.customName)];if(item&&!item.edited)item.name=input.value}
   const supported=[...files].filter(f=>/\.(png|jpe?g|webp)$/i.test(f.name));
   const fileKey=f=>[f.webkitRelativePath||f.name,f.size,f.lastModified].join("\u0000");
+  const target=job.reselectItem;job.reselectItem=null;
+  const missing=job.items.filter(i=>uploadOutcome(i)==="需重选文件");
+  const sameFile=(item,file)=>item.fileKey===fileKey(file)||item.fileKey?.split("/").pop()===fileKey(file).split("/").pop();
+  if(target&&!supported.some(file=>sameFile(target,file))){job.error="请选择原文件，名称、大小和修改时间须一致";taskChanged(job);return}
   const seen=new Set(job.items.filter(i=>!i.cancelled&&i.fileKey).map(i=>i.fileKey));
-  for(const file of supported){const key=fileKey(file);if(seen.has(key))continue;seen.add(key);job.items.push({file,fileKey:key,uploadRequestId:crypto.randomUUID(),previewUrl:globalThis.URL.createObjectURL?.(file),name:file.name.replace(/\.[^.]+$/,""),status:"等待处理",role:null,error:""})}
+  for(const file of supported){const key=fileKey(file);
+   const missingItem=missing.find(i=>!i.file&&sameFile(i,file)&&(!target||target===i));
+   if(missingItem){Object.assign(missingItem,{file,previewUrl:globalThis.URL.createObjectURL?.(file),status:"等待处理",error:""});job.error="";continue}
+   if(target||seen.has(key))continue;seen.add(key);job.items.push({file,fileKey:key,uploadRequestId:crypto.randomUUID(),previewUrl:globalThis.URL.createObjectURL?.(file),name:file.name.replace(/\.[^.]+$/,""),status:"等待处理",role:null,error:""})}
   if(supported.length&&job.items.some(i=>!i.saved&&!i.cancelled)){job.saved=false;job.status="等待处理"}
   taskChanged(job);
  };
- $("#chooseFiles").onclick=()=>$("#fileInput").click();$("#chooseFolder").onclick=()=>$("#folderInput").click();
+ $("#chooseFiles").onclick=()=>{job.reselectItem=null;$("#fileInput").click()};$("#chooseFolder").onclick=()=>{job.reselectItem=null;$("#folderInput").click()};
  $("#fileInput").onchange=e=>{choose(e.target.files);e.target.value=""};$("#folderInput").onchange=e=>{choose(e.target.files);e.target.value=""};
  wireProjects("uploadProjects");
  $("#groupingMode").onchange=e=>{$("#uploadProjectField").hidden=e.target.value!=="manual"&&$("#autoAnalyze").checked;$("#autoAnalyze").disabled=false};

@@ -37,7 +37,7 @@ w.fetch=async(path,opts={})=>{
  const reply=result;return{ok:true,status:200,json:async()=>reply};
 };
 const downloads=[];w.URL.createObjectURL=()=>"blob:test";w.URL.revokeObjectURL=()=>{};w.HTMLAnchorElement.prototype.click=function(){downloads.push(this.download)};w.setInterval=()=>0;w.eval(scriptText("data.js")+";globalThis.seed=ATLAS");labels=w.seed.taxonomy.flatMap(d=>d.groups.flatMap(g=>g.values.map(name=>({dimension:d.id,name,groupName:g.name}))));
-w.ATLAS=w.seed;w.eval(scriptText("tag-groups.js"));w.eval(scriptText("app.js")+"\nglobalThis.taskChecks={paintCustomNames,details,modal,uploadRows,paintUploadTask,paintUploadCollection,syncUploadRoles,deleteCollectionMain,loadDetail,hydrateUploadJob,analysisReview,editRole,renderDetails,similarDialog,compareSimilar,healthDialog,reconcileUploadItem,saveUploadTask,restoreUploadJobs,uploadJobs,state,continueUpload,openUploadTask,refresh,render,libraryURL,codexLocal};\n"+scriptText("storage.js"));
+w.ATLAS=w.seed;w.eval(scriptText("tag-groups.js"));w.eval(scriptText("app.js")+"\nglobalThis.taskChecks={writeTaskReceipt,restoreTaskReceipts,uploadSummary,paintCustomNames,details,modal,uploadRows,paintUploadTask,paintUploadCollection,syncUploadRoles,deleteCollectionMain,loadDetail,hydrateUploadJob,analysisReview,editRole,renderDetails,similarDialog,compareSimilar,healthDialog,reconcileUploadItem,saveUploadTask,restoreUploadJobs,uploadJobs,state,continueUpload,openUploadTask,refresh,render,libraryURL,codexLocal};\n"+scriptText("storage.js"));
 
 await new Promise(r=>setTimeout(r,0));const t=w.taskChecks;t.state.user={id:'owner'};t.state.serverPagination=true;
 // Reopen two actual upload forms and simulate restoring a task from the server.
@@ -91,6 +91,21 @@ await waitFor(()=>firstBatch.items[1].role&&!firstBatch.active);
 assert.equal(firstBatch.items[1].role.uploadBatch,firstBatch.id);
 assert.equal(firstBatch.items[1].role.name,"my first upload");
 assert.equal(secondBatch.items[1].role,null);
+// A reload loses File objects, but keeps the original receipt and the cloud draft.
+t.writeTaskReceipt(secondBatch);
+t.uploadJobs.delete(secondBatch.id);
+t.restoreTaskReceipts(t.state.user.id);
+const reopened=t.uploadJobs.get(secondBatch.id);
+assert.match(t.uploadSummary(reopened),/待保存 1 张.*需重选文件 1 张/);
+await reopenBatch(reopened);
+d.querySelector('[data-reselect-file="1"]').click();
+pickFiles([imageFile("wrong")]);
+assert.equal(reopened.items.length,2);assert.equal(reopened.items[1].file,null);
+d.querySelector('[data-reselect-file="1"]').click();pickFiles([sharedFile]);
+assert.equal(reopened.items.length,2);
+assert.equal(reopened.items[1].uploadRequestId,secondBatch.items[1].uploadRequestId);
+assert.equal(reopened.items[1].file,sharedFile);
+assert.match(t.uploadSummary(reopened),/待上传 1 张/);
 t.uploadJobs.delete(firstBatch.id);
 t.restoreUploadJobs({drafts:drafts.filter(r=>r.uploadBatch===firstBatch.id),partial:true});
 const restoredBatch=t.uploadJobs.get(firstBatch.id);

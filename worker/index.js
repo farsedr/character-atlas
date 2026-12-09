@@ -420,6 +420,10 @@ async function handleApi(request,env,url,ctx){
   return pagedLibrary(env,owner,url);
  }
  if(url.pathname==="/api/drafts"&&request.method==="GET")return json(await draftPage(env,owner,url.searchParams.get("cursor")||"",url.searchParams.get("batch")||""));
+ if(url.pathname==="/api/assets/revision"&&request.method==="GET"){
+  const row=await query(env,"SELECT revision FROM atlas_assets WHERE owner_id=? AND id=? AND deleted_at IS NULL",owner,url.searchParams.get("identity")||"").first();
+  return json({revision:row?.revision??null});
+ }
  if(url.pathname==="/api/assets/detail"&&request.method==="GET")return assetDetail(env,owner,url.searchParams.get("identity"),url.searchParams.get("cursor")||"");
  if(url.pathname==="/api/library/post-save"&&request.method==="GET")return json({pending:(await query(env,"SELECT json_extract(body,'$.postSavePending') batch,json_extract(body,'$.name') name FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.postSavePending'),'')<>'' LIMIT 100",owner).all()).results});
  if(url.pathname==="/api/library/backup"&&request.method==="GET"){if(url.searchParams.get('pending'))return pendingBackupImports(env,owner);return exportLibraryBackup(env,owner,url);}
