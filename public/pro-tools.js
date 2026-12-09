@@ -237,7 +237,7 @@ async function checkSavedDriveFiles(read,active,progress) {
 }
 
 async function libraryBackupDialog(){
- modal('素材库备份','<p>完整备份包含原图、预览、名称、标签、提示词和集合关系。导入追加为独立副本，主页编号重新分配。请保存好备份文件。</p><button id="exportLibraryBackup">下载完整备份</button><label>导入备份<input type="file" id="importLibraryBackup" accept=".atlas"></label><p id="backupProgress" role="status"></p><p id="backupError" class="error"></p>');
+ modal('素材备份','<p>完整备份包含原图、预览、名称、标签、提示词和集合关系。导入追加为独立副本，主页编号重新分配。请保存好备份文件。</p><button id="exportLibraryBackup">下载完整备份</button><label>导入备份<input type="file" id="importLibraryBackup" accept=".atlas"></label><p id="backupProgress" role="status"></p><p id="backupError" class="error"></p>');
  const input=$('#importLibraryBackup'),progress=$('#backupProgress'),errorBox=$('#backupError'),close=$('#closeModal');
  const statusReady=globalThis.showBaiduStorageRequirement?.(input.closest('label'),'backup');
  const exportButton=$('#exportLibraryBackup');
@@ -245,7 +245,7 @@ async function libraryBackupDialog(){
   exportButton.disabled=true;
   statusReady.then(()=>{
    if(!exportButton.isConnected)return;
-   if(!backgroundBaidu){errorBox.textContent='无法读取存储状态，请重新打开素材库备份。';return;}
+   if(!backgroundBaidu){errorBox.textContent='无法读取存储状态，请重新打开素材备份。';return;}
    exportButton.disabled=backgroundBaidu.primaryStorage==='baidu'&&backgroundBaidu.connection?.status!=='connected';
   });
  }
@@ -412,7 +412,7 @@ async function libraryBackupDialog(){
   }
  }
 }
-const backupMenuButton=document.createElement('button');backupMenuButton.type='button';backupMenuButton.className='text-button';backupMenuButton.innerHTML='<span class="sidebar-icon" aria-hidden="true">⇩</span> <span class="sidebar-label">素材库备份</span>';backupMenuButton.onclick=libraryBackupDialog;$('#healthButton')?.after(backupMenuButton);
+const backupMenuButton=document.createElement('button');backupMenuButton.type='button';backupMenuButton.className='text-button';backupMenuButton.innerHTML='<span class="sidebar-icon" aria-hidden="true">⇩</span> <span class="sidebar-label">素材备份</span>';backupMenuButton.onclick=libraryBackupDialog;$('#healthButton')?.after(backupMenuButton);
 
 async function postSaveRetries(){try{const data=await api('/api/library/post-save');const root=$('#backgroundTasksBody');if(!root)return;for(const row of data.pending||[]){const button=document.createElement('button');button.textContent='重试保存后处理 · '+row.name;button.onclick=async()=>{button.disabled=true;try{const r=await post('/api/upload-batches',{batch:row.batch,action:'save',mode:'collection'});if(r.backupError)throw new Error(r.backupError);button.remove();toast('后处理完成')}catch(e){toast(e.message);button.disabled=false}};root.append(button)}}catch{}}
 const originalShowBackgroundTasks=showBackgroundTasks;showBackgroundTasks=async function(){await originalShowBackgroundTasks();await postSaveRetries()};$('#tasksButton').onclick=showBackgroundTasks;
