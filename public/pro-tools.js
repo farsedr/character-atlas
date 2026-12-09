@@ -117,11 +117,15 @@ function temporaryBackupError(error) {
  return error.name==='TypeError' || [408,429,500,502,503,504].includes(error.status);
 }
 
-async function backupRequest(payload,owner,session,checkProgress) {
+async function backupRequest(payload,owner,session,checkProgress,rawRecord=false) {
  for(let attempt=0;;attempt++){
   checkBackupOwner(owner,session);checkProgress?.();
   try {
-   const result=await post('/api/library/backup',payload,session.signal);
+   const result=rawRecord&&payload.action==='record'
+    ? await api('/api/library/backup?format=raw-record-v1',{method:'POST',signal:session.signal,headers:{
+       'Content-Type':'application/json','X-Atlas-Backup-Batch':payload.batch,'X-Atlas-Backup-SHA256':payload.record.checksum
+      },body:JSON.stringify(payload.record.data)})
+    : await post('/api/library/backup',payload,session.signal);
    checkBackupOwner(owner,session);
    return result;
   }catch(error){
@@ -335,7 +339,7 @@ async function libraryBackupDialog(){
   releaseFile();running=true;abandon=false;batch='';key='';
   input.disabled=true;close.disabled=true;discard.hidden=true;again.hidden=true;
   discard.disabled=false;errorBox.textContent='';progress.textContent='正在核对备份文件。';
-  let reader,count=0,acknowledged=0,ended=false,metadata=null,pending='';
+  let reader,count=0,acknowledged=0,ended=false,metadata=null,pending='',rawRecords=false;
   const decoder=new TextDecoder();
   function checkActive(){
    checkBackupOwner(owner,session);
@@ -352,7 +356,7 @@ async function libraryBackupDialog(){
    }
    if(item.end){if(item.count!==count)throw new Error('备份数量不完整');ended=true;return}
    if(count>=acknowledged){
-    await backupRequest({action:'record',batch,record:item},owner,session,checkActive);
+    await backupRequest({action:'record',batch,record:item},owner,session,checkActive,rawRecords);
     localStorage.setItem(progressKey(),String(count+1));
    }
    count++;progress.textContent='已校验并暂存 '+count+' 张';
@@ -362,6 +366,7 @@ async function libraryBackupDialog(){
    key='atlas:backup-import:'+owner+':'+fingerprint;
    batch=localStorage.getItem(key)||'file-'+fingerprint;
    const status=await backupRequest({action:'status',batch},owner,session);
+   rawRecords=status.recordEncoding==='raw-record-v1';
    if(status.state==='completed'){showCompleted(status.imported);return}
    if(status.state==='cancelled'){allowNewBatch();return}
    if(status.state==='cancelling'){progress.textContent='此批正在清理。';await discardBatch();return}

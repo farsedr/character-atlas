@@ -171,5 +171,26 @@ try {
   const purge=await call("/api/assets/purge",a,"POST",{items:[{identity:role.identity,revision:role.revision+1}],deleteBaiduBackup:true});
   const result=await purge.json();assert.equal(result.deleted,1,JSON.stringify(result));assert.equal(files.size,1);assert(files.has(999));
   assert.equal(sql.prepare("SELECT count(*) n FROM atlas_baidu_objects").get().n,0);
+  const batch="primary-raw-wire-test", data={identity:"legacy-raw-record",body:{name:"原图",tags:[]},filename:"source.png",
+    mime:"image/png",size:png.length,createdAt:"2026-12-01T00:00:00Z",deletedAt:null,files:[png.toString("base64"),jpg.toString("base64")]};
+  const text=JSON.stringify(data),sum=value=>createHash("sha256").update(value).digest("base64"),checksum=sum(text),wrong=sum("wrong");
+  const status=await (await call("/api/library/backup",a,"POST",{action:"status",batch})).json();
+  assert.equal(status.recordEncoding,"raw-record-v1");
+  const raw=(body,hash=checksum,opts={})=>worker.fetch(new Request(origin+"/api/library/backup?format=raw-record-v1",{
+    method:"POST",headers:{origin,cookie:a,"X-Atlas-Backup-Batch":batch,"X-Atlas-Backup-SHA256":hash,...opts},body
+  }),env,{});
+  const prior=driveWrites;
+  assert.equal((await raw(text,wrong)).status,400);
+  assert.equal((await raw(text,checksum,{origin:"https://other.local"})).status,403);
+  assert.equal((await raw(text,checksum,{"X-Atlas-Owner":"different-owner"})).status,401);
+  assert.equal((await raw(text,checksum,{"Content-Length":String(32*1024*1024+1)})).status,413);
+  assert.equal((await call("/api/library/backup",a,"POST",{action:"record",batch,verifiedRawDigest:wrong,record:{data,checksum:wrong}})).status,400);
+  assert.equal(driveWrites,prior);
+  assert.equal((await raw(text)).status,200);
+  const storedWrites=driveWrites;assert(storedWrites>prior);
+  assert.equal((await raw(text)).status,200);
+  assert.equal((await call("/api/library/backup",a,"POST",{action:"record",batch,record:{data,checksum}})).status,200);
+  assert.equal(driveWrites,storedWrites);
+  assert.equal((await (await call("/api/library/backup",a,"POST",{action:"finish",batch,count:1})).json()).imported,1);
   console.log("Baidu primary drive smoke passed: multipart, rollback/retry, three renditions, ownership, reconnect, recycle and permanent deletion.");
 } finally { globalThis.fetch=nativeFetch;AbortSignal.timeout=nativeTimeout;sql.close(); }

@@ -10,8 +10,11 @@ for (const file of fs.readdirSync('drizzle').filter(name => /^000[0-7].*\.sql$/.
 }
 const objects = new Map();
 let onPut, onDelete, beforeTransaction, afterTransaction, auditRecordReads = false;
+let labelReads=0,labelInsertStatements=0;
 const DB = {
   prepare(query) {
+    if(/^SELECT \* FROM atlas_labels WHERE owner_id=/i.test(query))labelReads++;
+    if(/^INSERT OR IGNORE INTO atlas_labels/i.test(query))labelInsertStatements++;
     const statement = sql.prepare(query);
     let values = [];
     function checkRead() {
@@ -212,6 +215,32 @@ for (const row of largeRows) {
   assertFiles(row);
 }
 assert.equal((await stateOf(large)).imported, 1000);
+// The import catalog can be much larger than one asset's tag limit.
+const asTag=(name,groupName)=>({dimension:'style',name,groupName});
+const sourceCookie=cookie;
+const otherUser=await request('/api/auth/register',{email:'other-labels@example.test',name:'Other',password:'isolated-backup-test-password'});
+await ok(otherUser);cookie=otherUser.headers.get('set-cookie').split(';')[0];
+await ok(request('/api/tags',asTag('Only foreign','他人分组')));
+cookie=sourceCookie;
+await ok(request('/api/tags',asTag('Owner Label','账号分组')));
+const labels=Array.from({length:659},(_,i)=>asTag('额外词条'+i,'指定分组'));
+labels[0]=asTag('真人 摄影','忽略分组');             // Built-in wins after key normalization.
+labels[1]=asTag('ＯＷＮＥＲＬＡＢＥＬ','忽略分组');    // Existing owner's canonical spelling wins.
+labels[2]=asTag('新  标签','首个分组');
+labels[235]=asTag('新标签','后续分组');                // First occurrence wins across batches.
+labels[236]=asTag('胶片自定效果','未分类');            // Existing rule fallback.
+labels[330]=asTag('OnlyForeign','本账号分组');        // Other account must not supply its spelling or group.
+await ok(stage('labels-659',record('manual-tags')));
+labelReads=0;labelInsertStatements=0;
+await ok(send('labels-659','finish',{count:1,metadata:{projects:[],labels}}));
+assert.equal(labelReads,1);assert.equal(labelInsertStatements,7);
+const storedTag=key=>sql.prepare("SELECT name,group_name FROM atlas_labels WHERE key=?").get(owner+'|style:'+key);
+for(const [key,name,group] of [['真人摄影','真人摄影','摄影写实'],['ownerlabel','Owner Label','账号分组'],['新标签','新  标签','首个分组'],['胶片自定效果','胶片自定效果','摄影写实'],['onlyforeign','OnlyForeign','本账号分组']]){
+ const entry=storedTag(key);assert.equal(entry.name,name);assert.equal(entry.group_name,group);
+}
+const manual=(await ok(request('/api/tags',asTag('新标签','再指定')))).tag;
+assert.equal(manual.name,'新  标签');assert.equal(manual.groupName,'首个分组');
+console.log('PASS: 659 catalog tags use one owner registry read and seven ordered inserts; built-in, first-write, rule and owner-specific canonical groups are preserved.');
 // Cloudflare Free must paginate even when an earlier client omits the paging flag.
 // Staged objects can already be absent on the provider when a cancellation is resumed.
 const limited='limited-cleanup';

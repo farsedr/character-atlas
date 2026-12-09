@@ -2,7 +2,8 @@
 const MAX_FILE=20*1024*1024;
 // A record can carry 22.5 MiB of images (30 MiB in base64), plus its JSON metadata.
 const MAX_BACKUP_BODY=32*1024*1024;
-const dimensions=()=>SEED.taxonomy.map(d=>d.id);
+const dimensionIds=SEED.taxonomy.map(d=>d.id);
+const dimensions=()=>dimensionIds;
 const normalize=s=>s.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"");
 const clean=s=>{if(typeof s!=="string")throw new HttpError(400,"名称必须为文本");s=s.normalize("NFKC").trim();if(!s||s.length>40||/[<>\x00-\x1f]/.test(s))throw new HttpError(400,"标签或项目名称为1至40个有效字符");return s};
 const textValue=(s,max=160)=>{if(typeof s!=="string"||!s.trim()||s.length>max||/[\x00-\x1f<>]/.test(s))throw new HttpError(400,"素材名无效或过长");return s.trim()};
@@ -18,17 +19,33 @@ async function migrateLegacy(env){
  for(const row of rows.results){let body=JSON.parse(row.body);if(!body.width||!body.height){try{const original=await bucket(env).get(row.original_key);if(original)body={...body,...imageDimensions(new Uint8Array(await original.arrayBuffer()),row.mime)}}catch{}}await query(env,"UPDATE atlas_assets SET body=?,owner_id=?,display_number=("+gapSQL+") WHERE id=? AND owner_id IS NULL",JSON.stringify(body),LEGACY_OWNER,LEGACY_OWNER,LEGACY_OWNER,row.id).run()}
  await query(env,"UPDATE atlas_labels SET owner_id=? WHERE owner_id IS NULL",LEGACY_OWNER).run();
 }
-async function registry(env,owner){
- const rows=await query(env,"SELECT * FROM atlas_labels WHERE owner_id=? AND dimension<>'use' ORDER BY created_at",owner).all();
- const all=[...SEED.taxonomy.flatMap(d=>d.groups.flatMap(g=>g.values.map(name=>({dimension:d.id,name,groupName:g.name,source:"builtin",key:d.id+":"+normalize(name)})))),...rows.results.map(t=>({...t,groupName:tagGroup(SEED.taxonomy,t),key:t.dimension+":"+normalize(t.name)}))];const seen=new Set();return all.filter(t=>{if(seen.has(t.key))return false;seen.add(t.key);return true});
+const builtinTagRegistry=new Map();
+for(const dimension of SEED.taxonomy)for(const group of dimension.groups)for(const name of group.values){
+ const key=dimension.id+":"+normalize(name);
+ if(!builtinTagRegistry.has(key))builtinTagRegistry.set(key,{dimension:dimension.id,name,groupName:group.name,source:"builtin",key});
 }
-async function canonicalTags(env,input,source="manual",owner){
+async function tagRegistry(env,owner){
+ const rows=await query(env,"SELECT * FROM atlas_labels WHERE owner_id=? AND dimension<>'use' ORDER BY created_at",owner).all();
+ const known=new Map(builtinTagRegistry);
+ for(const tag of rows.results){
+  const key=tag.dimension+":"+normalize(tag.name);
+  if(!known.has(key))known.set(key,{...tag,groupName:tagGroup(SEED.taxonomy,tag),key});
+ }
+ return known;
+}
+async function registry(env,owner){return [...(await tagRegistry(env,owner)).values()];}
+async function canonicalTags(env,input,source="manual",owner,known){
  if(!Array.isArray(input)||input.length>120)throw new HttpError(400,"最多120个标签");
- const known=await registry(env,owner),seen=new Set(),tags=[];
+ if(!input.length)return [];
+ known??=await tagRegistry(env,owner);
+ const seen=new Set(),tags=[];
  for(const t of input){
-  if(!t||!dimensions().includes(t.dimension))throw new HttpError(400,"只能在固定父类别下添加子标签");
-  let name=clean(t.name),key=t.dimension+":"+normalize(name),found=known.find(k=>k.key===key);name=found?.name||name;
-  if(!seen.has(key)){seen.add(key);tags.push({dimension:t.dimension,name,groupName:clean(tagGroup(SEED.taxonomy,{...t,name,groupName:found?.groupName||t.groupName})),source})}
+  if(!t||!dimensionIds.includes(t.dimension))throw new HttpError(400,"只能在固定父类别下添加子标签");
+  const supplied=clean(t.name),key=t.dimension+":"+normalize(supplied);
+  if(seen.has(key))continue;
+  seen.add(key);
+  const found=known.get(key),name=found?.name||supplied;
+  tags.push({dimension:t.dimension,name,groupName:clean(tagGroup(SEED.taxonomy,{...t,name,groupName:found?.groupName||t.groupName})),source});
  }
  return tags;
 }
@@ -345,7 +362,7 @@ async function saveAnalysis(env,row,owner,parsed,source,options={}){
   if(!saved.uploadDraft)await persistLabels(env,role.tags||[],owner);return json({role:bodyRole(updated),acceptedCount:locks.includes('tags')||options.fields&&!options.fields.includes('tags')?0:accepted.length});
 }
 
-async function readBackupBody(request){
+async function readBackupBody(request,hasher){
  const reader=request.body?.getReader();
  if(!reader)throw new HttpError(400,'备份请求缺少数据');
  const decoder=new TextDecoder();
@@ -359,6 +376,7 @@ async function readBackupBody(request){
     await reader.cancel().catch(()=>{});
     throw new HttpError(413,'备份请求过大');
    }
+   if(hasher)await hasher.write(value);
    text+=decoder.decode(value,{stream:true});
   }
   text+=decoder.decode();
@@ -405,7 +423,10 @@ async function handleApi(request,env,url,ctx){
  if(url.pathname==="/api/assets/detail"&&request.method==="GET")return assetDetail(env,owner,url.searchParams.get("identity"),url.searchParams.get("cursor")||"");
  if(url.pathname==="/api/library/post-save"&&request.method==="GET")return json({pending:(await query(env,"SELECT json_extract(body,'$.postSavePending') batch,json_extract(body,'$.name') name FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.postSavePending'),'')<>'' LIMIT 100",owner).all()).results});
  if(url.pathname==="/api/library/backup"&&request.method==="GET"){if(url.searchParams.get('pending'))return pendingBackupImports(env,owner);return exportLibraryBackup(env,owner,url);}
- if(url.pathname==="/api/library/backup"&&request.method==="POST")return importLibraryBackup(await readBackupBody(request),env,owner);
+ if(url.pathname==="/api/library/backup"&&request.method==="POST"){
+  if(env.BAIDU_PRIMARY&&url.searchParams.get("format")==="raw-record-v1")return importRawBackupRecord(request,env,owner);
+  return importLibraryBackup(await readBackupBody(request),env,owner);
+ }
  if(url.pathname==="/api/upload-state"&&request.method==="POST")return uploadState(request,env,owner);
  if(url.pathname==="/api/projects/manage"&&request.method==="POST")return manageProject(request,env,owner);
  if(url.pathname==="/api/model-config")return configApi(request,env,owner);

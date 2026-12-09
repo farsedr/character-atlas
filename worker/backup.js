@@ -270,9 +270,14 @@ async function finishBackupImport(env,owner,b,retries=2) {
   return byName.get(key);
  }
  for (const name of metadata.projects) resolveProject(name);
- for (let i=0;i<metadata.labels.length;i+=100) {
-  const tags = await canonicalTags(env,metadata.labels.slice(i,i+100),'manual',owner);
-  statements.push(...labelStatements(env,tags,owner));
+ if(metadata.labels.length){
+  const known=await tagRegistry(env,owner),createdAt=new Date().toISOString();
+  for(let i=0;i<metadata.labels.length;i+=100){
+   const tags=await canonicalTags(env,metadata.labels.slice(i,i+100),'manual',owner,known);
+   const rows=tags.map(t=>[owner+'|'+t.dimension+':'+normalize(t.name),t.dimension,t.name,t.source,tagGroup(SEED.taxonomy,t)]);
+   // A single bound JSON array stays below D1's parameter limit and preserves first-insert order.
+   statements.push(query(env,"INSERT OR IGNORE INTO atlas_labels(key,dimension,name,source,created_at,owner_id,group_name) SELECT value->>0,value->>1,value->>2,value->>3,?,?,value->>4 FROM json_each(?) ORDER BY key",createdAt,owner,JSON.stringify(rows)));
+  }
  }
  const {results:numbers} = await query(env,'SELECT display_number FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND display_number IS NOT NULL',owner).all();
  const used = new Set(numbers.map(row=>row.display_number));
@@ -316,10 +321,27 @@ async function finishBackupImport(env,owner,b,retries=2) {
  return json({imported:b.count});
 }
 
-async function importLibraryBackup(b,env,owner) {
+async function importRawBackupRecord(request,env,owner){
+ const batch=request.headers.get('X-Atlas-Backup-Batch')||'';
+ const checksum=request.headers.get('X-Atlas-Backup-SHA256')||'';
+ if(!/^[a-zA-Z0-9-]{8,100}$/.test(batch)||!/^[A-Za-z0-9+/]{43}=$/.test(checksum))throw new HttpError(400,'备份批次或校验码无效');
+ const hasher=backupHasher();
+ let data,digest;
+ try{
+  data=await readBackupBody(request,hasher);
+  digest=await hasher.finish();
+ }catch(error){await hasher.abort().catch(()=>{});throw error}
+ if(digest!==checksum)throw new HttpError(400,'备份校验失败');
+ return importLibraryBackup({action:'record',batch,record:{data,checksum}},env,owner,digest);
+}
+
+async function importLibraryBackup(b,env,owner,verifiedRawDigest) {
  if(!b || !/^[a-zA-Z0-9-]{8,100}$/.test(b.batch||'')) throw new HttpError(400,'备份批次无效');
  await ensureBackupSchema(env);
- if(b.action==='status') return json(await backupState(env,owner,b.batch)||{state:'unknown'});
+ if(b.action==='status'){
+  const status=await backupState(env,owner,b.batch)||{state:'unknown'};
+  return json(env.BAIDU_PRIMARY?{...status,recordEncoding:'raw-record-v1'}:status);
+ }
  if(b.action==='cancel') {
   // A delayed first record must also observe a cancellation made before it arrived.
   if(!b.onlyInactive) await query(env,"INSERT OR IGNORE INTO atlas_backup_imports(owner_id,batch,state,updated_at) VALUES(?,?,'cancelled',?)",owner,b.batch,Date.now()).run();
@@ -329,7 +351,7 @@ async function importLibraryBackup(b,env,owner) {
  await query(env,"INSERT INTO atlas_backup_imports(owner_id,batch,updated_at) VALUES(?,?,?) ON CONFLICT(owner_id,batch) DO UPDATE SET updated_at=excluded.updated_at WHERE state='receiving'",owner,b.batch,Date.now()).run();
  if(b.action==='finish') return finishBackupImport(env,owner,b);
  if((await backupState(env,owner,b.batch)).state!=='receiving') throw new HttpError(409,'这批导入已结束或正在清理');
- if(b.action!=='record'||!b.record?.data||await backupDigest(b.record.data)!==b.record.checksum)throw new HttpError(400,'备份校验失败');
+ if(b.action!=='record'||!b.record?.data||(verifiedRawDigest??await backupDigest(b.record.data))!==b.record.checksum)throw new HttpError(400,'备份校验失败');
  const d=b.record.data;if(typeof d.identity!=='string'||!d.identity||!['image/png','image/jpeg','image/webp'].includes(d.mime)||!Array.isArray(d.files)||d.files.length<2||d.files.length>3)throw new HttpError(400,'备份格式无效');
  const remap=async id=>'restore-'+(await hash(owner+'|'+b.batch+'|'+id)).replace(/[^a-zA-Z0-9]/g,'');const id=await remap(d.identity);
  if(await query(env,'SELECT id FROM atlas_assets WHERE id=? AND owner_id=?',id,owner).first())return json({ok:true});
