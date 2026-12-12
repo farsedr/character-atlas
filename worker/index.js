@@ -466,6 +466,7 @@ async function handleApi(request,env,url,ctx){
  if(url.pathname.startsWith("/api/auth/"))return authApi(request,env,url);
  const user=await sessionUser(request,env);if(!user)throw new HttpError(401,"请登录拾光图鉴");const owner=user.id;
  const expectedOwner=request.headers.get("X-Atlas-Owner");if(expectedOwner&&expectedOwner!==owner)throw new HttpError(401,"账号已切换，请重新登录");
+ if(url.pathname==="/api/invitations")return invitationsApi(request,env,user);
  if(url.pathname.startsWith("/api/storage/baidu"))return baiduRoutes(request,env,url,owner);
  if(env.BAIDU_PRIMARY)env={...env,BUCKET:baiduMedia(env,owner)};
  else await migrateLegacy(env);
@@ -494,7 +495,11 @@ async function handleApi(request,env,url,ctx){
  }
  if(url.pathname==="/api/assets/detail"&&request.method==="GET")return assetDetail(env,owner,url.searchParams.get("identity"),url.searchParams.get("cursor")||"");
  if(url.pathname==="/api/library/post-save"&&request.method==="GET")return json({pending:(await query(env,"SELECT json_extract(body,'$.postSavePending') batch,json_extract(body,'$.name') name FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.postSavePending'),'')<>'' LIMIT 100",owner).all()).results});
- if(url.pathname==="/api/library/backup"&&request.method==="GET"){if(url.searchParams.get('pending'))return pendingBackupImports(env,owner);return exportLibraryBackup(env,owner,url);}
+ if(url.pathname==="/api/library/backup"&&request.method==="GET"){if(url.searchParams.get('pending'))return pendingBackupImports(env,owner);
+  await requireRecent(env,user);
+  const response=await exportLibraryBackup(env,owner,url);
+  if(response.ok&&!url.searchParams.has("check")&&(!url.searchParams.get("part")||url.searchParams.get("part")==="header"))await logSecurity(env,owner,"backup_start",request);
+  return response;}
  if(url.pathname==="/api/library/backup"&&request.method==="POST"){
   if(env.BAIDU_PRIMARY&&url.searchParams.get("format")==="raw-record-v1")return importRawBackupRecord(request,env,owner);
   return importLibraryBackup(await readBackupBody(request),env,owner);
@@ -525,6 +530,7 @@ async function handleApi(request,env,url,ctx){
   const result=await getDb(env).batch(statements);return json({ok:true,deleted:result.filter((_,i)=>i%2).reduce((n,r)=>n+(r.meta?.changes||0),0),collectionDeleted:result.filter((_,i)=>!(i%2)).reduce((n,r)=>n+(r.meta?.changes||0),0)});
  }
  if(url.pathname==="/api/assets/purge"&&request.method==="POST"){
+ await requireRecent(env,user);
  const b=await request.json();if(b.deleteBaiduBackup!==undefined&&typeof b.deleteBaiduBackup!=="boolean")throw new HttpError(400,"网盘删除选项无效");if(!Array.isArray(b.items)||!b.items.length||b.items.length>25)throw new HttpError(400,"一次请选择1至25份素材");for(const i of b.items)if(typeof i.identity!=="string"||!Number.isInteger(i.revision))throw new HttpError(400,"删除参数无效");let deleted=0,failed=0;const errors=[];
  const removed=new Set();
  async function purgeItem(i){const row=await query(env,"UPDATE atlas_assets SET body=json_set(body,'$.purgePending',1),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL RETURNING *",i.identity,owner,i.revision).first();if(!row)return false;let localStarted=false;try{
@@ -537,6 +543,7 @@ async function handleApi(request,env,url,ctx){
  }catch(e){failed++;const message=e instanceof HttpError?e.message:"删除失败，请重新选择重试";errors.push({identity:row.id,error:message});await query(env,"UPDATE atlas_assets SET body=json_set("+(localStarted?"body":"json_remove(body,'$.purgePending')")+",'$.purgeError',?),revision=revision+1 WHERE id=? AND owner_id=? AND revision=?",message,row.id,owner,row.revision).run();await query(env,"UPDATE atlas_baidu_backups SET error=?,updated_at=? WHERE asset_id=? AND owner_id=?",message,new Date().toISOString(),row.id,owner).run();return false}}
  for(const i of b.items)await purgeItem(i);
  deleted=b.items.filter(i=>removed.has(i.identity)).length;
+ if(removed.size)await logSecurity(env,owner,"purge",request);
  return json({deleted,collectionDeleted:removed.size-deleted,failed,errors});
  }
  if(url.pathname==="/api/assets/restore"&&request.method==="POST"){
@@ -576,12 +583,12 @@ async function handleApi(request,env,url,ctx){
  }
  throw new HttpError(404,"接口不存在");
 }
-export default {async fetch(request,env,ctx){
+export default {scheduled:purgeRevokedInvitations,async fetch(request,env,ctx){
  const url=new URL(request.url);
  try{
   if(url.pathname.startsWith("/api/"))return await handleApi(request,env,url,ctx);
   if(!["GET","HEAD"].includes(request.method))return new Response("Method not allowed",{status:405});
   const key=url.pathname==="/"?"/index.html":decodeURIComponent(url.pathname),asset=STATIC[key];if(!asset)return new Response("Not found",{status:404});
   const bytes=Uint8Array.from(atob(asset.base64),c=>c.charCodeAt(0));return new Response(request.method==="HEAD"?null:bytes,{headers:{"Content-Type":asset.type,"Cache-Control":"no-cache","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:4379; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'","Permissions-Policy":"camera=(), microphone=(), geolocation=()"}});
- }catch(e){if(!(e instanceof HttpError))console.error("asset_library_error",e.name);return json({...(e.duplicate?{duplicate:e.duplicate}:{}),error:e instanceof HttpError?e.message:"拾光图鉴暂不可用，请稍后重试"},e instanceof HttpError?e.status:503)}
+ }catch(e){if(!(e instanceof HttpError))console.error("asset_library_error",e.name);return json({...(e instanceof HttpError&&e.code?{code:e.code}:{}),...(e.duplicate?{duplicate:e.duplicate}:{}),error:e instanceof HttpError?e.message:"拾光图鉴暂不可用，请稍后重试"},e instanceof HttpError?e.status:503)}
 }};

@@ -88,6 +88,8 @@ body:has(#filterPopover[data-near-bottom]) #toast{top:12px;bottom:auto}
 .selection-bar{flex-wrap:wrap;align-items:center;row-gap:12px}.selection-bar>.check,.selection-bar>#selectedCount{margin:0;line-height:1.5}.check{align-items:center;line-height:1.5}.check input[type=checkbox],.project-option input[type=checkbox]{width:16px;height:16px;padding:0;margin:0;flex-shrink:0;vertical-align:middle}
 .dialog-actions{align-items:flex-end;flex-wrap:wrap;margin-bottom:8px}.dialog-actions>label{margin:0;flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:7px;line-height:1.5}.dialog-actions>label select{margin:0;width:100%}
 .dialog-actions>button,.dialog-actions>a,.task-item-actions>button,.selection-bar>button,.card-actions>button,.card-actions>a{display:inline-flex;align-items:center;justify-content:center;line-height:1.5;min-height:44px;text-align:center;white-space:nowrap;box-sizing:border-box}.task-item-actions>button{min-width:68px;padding:10px 14px}
+/* Keep the focus ring inside full-width fields at the dialog scroll edges. */
+#modal .dialog-body :is(input:not([type=checkbox],[type=radio]),select,textarea):focus{outline-offset:-3px;box-shadow:none}
 #modalContent>.dialog-body{padding-bottom:8px}.info-grid dt,.info-grid dd{margin:0;line-height:1.6}.detail-image-trigger{display:block;width:100%;height:100%;min-height:0;padding:0;border:0;cursor:zoom-in}.detail-image-trigger:focus-visible{outline:2px solid #b8d6ff;outline-offset:-3px}
 #imageViewer{position:fixed;inset:0;margin:auto;width:fit-content;max-width:96vw;height:fit-content;max-height:96dvh;padding:0;border:0;border-radius:0;background:transparent!important;background-image:none!important;box-shadow:none!important;backdrop-filter:none!important;outline:none;overflow:visible;transform-origin:center}
 #imageViewer::backdrop{background:rgba(7,12,22,.28)!important}
@@ -101,3 +103,48 @@ body:has(#filterPopover[data-near-bottom]) #toast{top:12px;bottom:auto}
 .page-jump{display:flex;align-items:center;gap:8px;margin:0}.page-jump label{margin:0;white-space:nowrap;line-height:1.5}.page-jump input{width:76px;margin:0;min-height:44px;text-align:center}.page-jump button{min-height:44px}
 
 .image-viewer-stage{touch-action:none;overscroll-behavior:contain}.image-viewer-stage img{transform-origin:center;user-select:none;-webkit-user-drag:none}
+
+.image-viewer-stage [role=status]{padding:8px 14px;border-radius:8px;background:#0b1120ee;color:var(--ink);font-size:14px}
+
+/* Invitation management */
+#inviteForm,.invite-copy{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:12px}
+#inviteForm{justify-content:flex-end}
+.invite-copy input{flex:1 1 250px;min-width:0;margin:0}
+#invitePanel button{min-height:44px;white-space:nowrap}
+#invitePanel p,#inviteList span{overflow-wrap:anywhere;line-height:1.6}
+#inviteList .account-session{align-items:center;flex-wrap:wrap}
+#inviteList span{flex:1 1 210px;min-width:0}
+#inviteResult{padding:16px}
+#issuedInviteCode{font-family:ui-monospace,Consolas,monospace}
+#inviteList[aria-busy=true]:empty::before{content:"正在加载…"}
+@media(max-width:540px){#inviteForm button,.invite-copy button{width:100%}}
+
+/* Optional invitation controls and per-code copy actions */
+#inviteForm .invite-options{display:grid;grid-template-columns:1fr 1fr 2fr;gap:12px}
+#inviteForm .invite-options,#inviteForm .invite-target{flex:1 1 100%;min-width:0}
+#inviteForm .invite-target summary{cursor:pointer;width:fit-content}
+#inviteForm .invite-target label{margin-top:12px}
+#inviteForm label{min-width:0;margin-bottom:0}
+#inviteForm input,#inviteForm select{display:block;width:100%;min-width:0;box-sizing:border-box}
+#inviteCodes .invite-copy small{flex:0 0 100%}
+#inviteCodes input{font-family:ui-monospace,Consolas,monospace}
+@media(max-width:540px){
+ #inviteForm .invite-options{grid-template-columns:1fr 1fr}
+ #inviteForm .invite-options label:last-child{grid-column:1/-1}
+}
+/* Account security */
+#securityPrompt{width:min(430px,92vw);box-sizing:border-box;background:#161e30!important;color:#edf3ff;border:1px solid #8da4ca70;border-radius:18px;padding:24px}
+#securityPrompt::backdrop{background:#04081199}
+#securityPrompt h2{font-size:22px;margin:0 0 10px}
+#securityPrompt .form-note{margin:0 0 18px;line-height:1.65;color:#ced9ee}
+#securityPrompt input:focus{outline:2px solid #a8c9f1;outline-offset:-2px}
+#securityPrompt .dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0 0}
+#authScreen #rememberPassword[aria-pressed="true"]::before{content:"✓ ";font-weight:bold}
+#modal .security-device{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #93a5c144}
+#modal .security-device p{margin:4px 0 0;font-size:14px;line-height:1.55}
+.security-current{display:inline-block;margin-left:6px;color:#adcfff;font-size:14px}
+#securityHistory{margin:24px 0 8px}
+#securityHistory summary{cursor:pointer;font-size:18px;font-weight:600;padding:10px 0}
+#securityHistory summary span{font-size:14px;font-weight:400;margin-left:12px}
+.security-event{display:grid;grid-template-columns:1fr 1fr auto;gap:6px 16px;align-items:center;line-height:1.55;font-size:14px;border-bottom:1px solid #93a5c144;padding:12px 0}
+@media(max-width:610px){.security-event{grid-template-columns:1fr auto}.security-event time{grid-column:span 2;color:#c6d4e5}.security-device button{width:100%}}

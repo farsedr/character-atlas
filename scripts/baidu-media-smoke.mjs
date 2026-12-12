@@ -17,7 +17,7 @@ const DB = {
   },
   async batch(stmts) { sql.exec("BEGIN"); try { const out=[]; for(const stmt of stmts) out.push(await stmt.run()); sql.exec("COMMIT"); return out; } catch(e) { sql.exec("ROLLBACK"); throw e; } }
 };
-const origin = "https://atlas.test", env = {DB, BAIDU_PRIMARY:true, AI_CONFIG_KEY:Buffer.alloc(32,4).toString("base64"),
+const origin = "https://atlas.test", env = {DB, BAIDU_PRIMARY:true, TEST_OPEN_SIGNUP:true,AI_CONFIG_KEY:Buffer.alloc(32,4).toString("base64"),
   BAIDU_CLIENT_ID:"mock", BAIDU_CLIENT_SECRET:"mock", BAIDU_SITE_ORIGIN:origin, BAIDU_APP_FOLDER:"/apps/atlas"};
 const call = (path, cookie="", method="GET", body) => worker.fetch(new Request(origin+path, {
   method, headers:{origin,cookie}, ...(body === undefined ? {} : {body:body instanceof FormData ? body : JSON.stringify(body)})

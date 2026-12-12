@@ -63,7 +63,7 @@ async function similarDialog(role){
 }
 async function compareSimilar(base,other){
  proRun++;try{const [a,b]=await Promise.all([api('/api/assets/detail?identity='+encodeURIComponent(base.identity)),api('/api/assets/detail?identity='+encodeURIComponent(other.identity))]);base=a.role;other=b.role;const main=(a.relatives||[]).find(r=>!r.relatedAssetIdentity&&!r.uploadDraft)||base;
- modal('图片对比','<div class="pro-image-compare">'+[base,other].map((r,i)=>'<section><h3>'+esc(r.name)+'</h3><button type="button" data-compare-zoom="'+i+'"><img src="'+esc(r.imageUrl)+'" alt="'+esc(r.name)+'"></button><p>'+esc(resolution(r))+' · '+esc(roleProjects(r).join('、'))+'</p>'+groupedTags(r.tags)+'<p>'+esc(r.description)+'</p></section>').join('')+'</div><p class="form-note">加入集合会复制候选图片，保留原素材和编号；集合副本不占编号，灵感集跟随当前主图。</p><p id="compareError" class="error"></p><div class="dialog-actions"><button id="backToSimilar">返回相似结果</button><button id="copySimilarToCollection" '+(other.identity===main.identity||other.relatedAssetIdentity===main.identity?'disabled':'')+'>复制加入集合</button></div>');document.querySelectorAll('[data-compare-zoom]').forEach(el=>el.onclick=()=>enlargeImage([base,other][Number(el.dataset.compareZoom)]));$('#backToSimilar').onclick=()=>similarDialog(base);$('#copySimilarToCollection').onclick=async()=>{const button=$('#copySimilarToCollection');button.disabled=true;try{await post('/api/assets/copy-to-collection',{mainIdentity:main.identity,mainRevision:main.revision,identity:other.identity,revision:other.revision});await refresh(true);details(main);toast('已复制加入集合，原素材保留')}catch(e){$('#compareError').textContent=e.message;button.disabled=false}};
+ modal('图片对比','<div class="pro-image-compare">'+[base,other].map((r,i)=>'<section><h3>'+esc(r.name)+'</h3><button type="button" data-compare-zoom="'+i+'"><img src="'+esc(r.imageUrl)+'" alt="'+esc(r.name)+'"></button><p>'+esc(resolution(r))+' · '+esc(roleProjects(r).join('、'))+'</p>'+groupedTags(r.tags)+'<p>'+esc(r.description)+'</p></section>').join('')+'</div><p class="form-note">加入集合会复制候选图片，保留原素材和编号；集合副本不占编号，灵感集跟随当前主图。</p><p id="compareError" class="error"></p><div class="dialog-actions"><button id="backToSimilar">返回相似结果</button><button id="copySimilarToCollection" '+(other.identity===main.identity||other.relatedAssetIdentity===main.identity?'disabled':'')+'>复制加入集合</button></div>');document.querySelectorAll('[data-compare-zoom]').forEach(el=>el.onclick=()=>enlargeImage(el));$('#backToSimilar').onclick=()=>similarDialog(base);$('#copySimilarToCollection').onclick=async()=>{const button=$('#copySimilarToCollection');button.disabled=true;try{await post('/api/assets/copy-to-collection',{mainIdentity:main.identity,mainRevision:main.revision,identity:other.identity,revision:other.revision});await refresh(true);details(main);toast('已复制加入集合，原素材保留')}catch(e){$('#compareError').textContent=e.message;button.disabled=false}};
  }catch(e){toast(e.message)}
 }
 $('#healthButton').onclick=()=>healthDialog();
@@ -155,7 +155,14 @@ async function downloadPagedLibraryBackup(progress, signal, offerDownload, direc
  let file;
  async function request(parameters) {
   if(session.signal.aborted || state.user?.id!==owner)throw new Error('账号已变化');
-  const response=await fetch('/api/library/backup?'+new URLSearchParams(parameters),options);
+  const url='/api/library/backup?'+new URLSearchParams(parameters);
+  let response=await fetch(url,options);
+  if(response.status===428){
+   signal.throwIfAborted();session.signal.throwIfAborted();
+   await confirmAccountPassword("完整备份包含所有原图");
+   signal.throwIfAborted();session.signal.throwIfAborted();
+   response=await fetch(url,options);
+  }
   if(!response.ok)throw new Error(response.status===409?'导出期间素材已变化，请重新下载':'无法读取备份数据（HTTP '+response.status+'）');
   return response;
  }
@@ -186,7 +193,7 @@ async function downloadPagedLibraryBackup(progress, signal, offerDownload, direc
    await write(blob);after=id;count++;progress.textContent='已校验 '+count+' / '+rows.length+' 张';
   }
   progress.textContent='正在核对备份清单…';
-  const finalHeader=await (await request({part:'header'})).text(), finalIndex=await index();
+  const finalHeader=await (await request({part:'header',check:'1'})).text(), finalIndex=await index();
   if(finalHeader!==header||JSON.stringify(finalIndex)!==JSON.stringify(rows))throw new Error('导出期间素材已变化，请重新下载');
   signal.throwIfAborted();if(session.signal.aborted||state.user?.id!==owner)throw new Error('账号已变化');
   await write(JSON.stringify({end:true,count})+'\n');
@@ -292,6 +299,7 @@ async function libraryBackupDialog(){
   if(close.disabled||exportButton.disabled||session.signal.aborted||state.user?.id!==owner)return;
   releaseDownload();
   if(backgroundBaidu?.primaryStorage!=='baidu'){
+   try{await ensureBackupAccess(session)}catch(error){if(!session.signal.aborted)errorBox.textContent=error.message;return}
    const link=document.createElement('a');link.href='/api/library/backup';link.download='atlas-library.atlas';link.click();return;
   }
   const run=new AbortController(),stop=()=>run.abort();

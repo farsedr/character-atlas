@@ -10,7 +10,18 @@ export const assets = sqliteTable("atlas_assets",{
 },t=>[uniqueIndex("atlas_owner_number").on(t.ownerId,t.displayNumber).where(sql`deleted_at IS NULL`)]);
 export const modelConfig=sqliteTable("atlas_model_config",{ownerId:text("owner_id").primaryKey(),provider:text("provider").notNull(),protocol:text("protocol").notNull(),baseUrl:text("base_url").notNull(),model:text("model").notNull(),keyCipher:text("key_cipher").notNull(),updatedAt:text("updated_at").notNull()});
 export const users=sqliteTable("atlas_users",{id:text("id").primaryKey(),email:text("email").notNull().unique(),name:text("name").notNull(),passwordHash:text("password_hash").notNull(),salt:text("salt").notNull(),recoveryHash:text("recovery_hash").notNull(),disabled:integer("disabled").notNull().default(0),createdAt:text("created_at").notNull()});
-export const sessions=sqliteTable("atlas_sessions",{hash:text("hash").primaryKey(),userId:text("user_id").notNull(),createdAt:text("created_at").notNull(),expiresAt:integer("expires_at").notNull(),agent:text("agent").notNull()});
+export const access=sqliteTable("atlas_access",{
+ id:text("id").primaryKey(),email:text("email").unique(),userId:text("user_id").unique(),
+ isOwner:integer("is_owner").notNull().default(0),inviteHash:text("invite_hash").unique(),
+ issuedAt:integer("issued_at").notNull(),expiresAt:integer("expires_at"),acceptedAt:integer("accepted_at"),revokedAt:integer("revoked_at"),
+ note:text("note"),targetEmail:text("target_email"),otpHash:text("otp_hash"),otpExpiresAt:integer("otp_expires_at"),otpSentAt:integer("otp_sent_at"),otpAttempts:integer("otp_attempts").notNull().default(0)
+},t=>[uniqueIndex("atlas_access_owner").on(t.isOwner).where(sql`is_owner = 1`)]);
+export const sessions=sqliteTable("atlas_sessions",{hash:text("hash").primaryKey(),userId:text("user_id").notNull(),createdAt:text("created_at").notNull(),expiresAt:integer("expires_at").notNull(),agent:text("agent").notNull(),
+ verifiedAt:integer("verified_at"),lastSeenAt:integer("last_seen_at"),persistent:integer("persistent").notNull().default(1),deviceKey:text("device_key")
+});
+export const securityEvents=sqliteTable("atlas_security_events",{
+ id:integer("id").primaryKey({autoIncrement:true}),userId:text("user_id").notNull(),kind:text("kind").notNull(),at:integer("at").notNull(),device:text("device").notNull(),deviceKey:text("device_key")
+},t=>[index("atlas_security_user_at").on(t.userId,t.at.desc()),index("atlas_security_expiry").on(t.at),index("atlas_security_device").on(t.userId,t.deviceKey,t.at)]);
 export const limits=sqliteTable("atlas_limits",{key:text("key").primaryKey(),count:integer("count").notNull(),expiresAt:integer("expires_at").notNull()});
 export const projects=sqliteTable("atlas_projects",{id:text("id").primaryKey(),ownerId:text("owner_id").notNull(),name:text("name").notNull(),nameKey:text("name_key").notNull().unique(),parentId:text("parent_id"),createdAt:text("created_at").notNull()});
 

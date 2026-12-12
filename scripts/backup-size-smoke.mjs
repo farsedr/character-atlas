@@ -64,7 +64,7 @@ async function pngAtUploadLimit(){
 }
 
 try{
- runtime=await createLocalRuntime({dataDirectory:directory,workerURL:new URL('../dist/server/index.js',import.meta.url),
+ runtime=await createLocalRuntime({testOpenSignup:true,dataDirectory:directory,workerURL:new URL('../dist/server/index.js',import.meta.url),
   migrationsDirectory:fileURLToPath(new URL('../drizzle/',import.meta.url)),key:crypto.randomBytes(32).toString('base64')});
  const sourceCookie=await register('backup-source@example.com'),targetCookie=await register('backup-target@example.com');
 

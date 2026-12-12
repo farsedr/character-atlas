@@ -5,6 +5,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
+  "triggers": { "crons": ["17 * * * *"] },
   "build": { "command": "npm run build" },
   "secrets": { "required": ["AI_CONFIG_KEY", "BAIDU_CLIENT_ID", "BAIDU_CLIENT_SECRET", "BAIDU_APP_FOLDER", "BAIDU_SITE_ORIGIN"] },
   "d1_databases": [

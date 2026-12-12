@@ -36,7 +36,7 @@ const BUCKET={
  async get(key){const bytes=blobs.get(key);return bytes?{body:bytes,arrayBuffer:async()=>Uint8Array.from(bytes).buffer}:null},
  async delete(key){blobs.delete(key)}
 };
-const origin='https://test.local', env={DB,BUCKET,AI_CONFIG_KEY:Buffer.alloc(32,7).toString('base64')};
+const origin='https://test.local', env={DB,BUCKET,TEST_OPEN_SIGNUP:true,AI_CONFIG_KEY:Buffer.alloc(32,7).toString('base64')};
 const png=fs.readFileSync('public/icon-192.png'),jpeg=Uint8Array.of(255,216,255,224,0,0);
 const batch='batch-00000001',key='selection-00000001';
 async function call(route,body,cookie=''){

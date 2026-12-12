@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import worker from '../dist/server/index.js';
 
 const sql = new DatabaseSync(':memory:');
-for (const file of fs.readdirSync('drizzle').filter(name => /^000[0-7].*\.sql$/.test(name)).sort()) {
+for (const file of fs.readdirSync('drizzle').filter(name => /^(?:000[0-7]|001[12]).*\.sql$/.test(name)).sort()) {
   sql.exec(fs.readFileSync('drizzle/' + file, 'utf8'));
 }
 const objects = new Map();
@@ -59,7 +59,7 @@ const BUCKET = {
     return {body: bytes, size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer};
   }
 };
-const env = {DB, BUCKET, AI_CONFIG_KEY: Buffer.alloc(32, 1).toString('base64')};
+const env = {DB, BUCKET, TEST_OPEN_SIGNUP:true,AI_CONFIG_KEY: Buffer.alloc(32, 1).toString('base64')};
 const origin = 'https://test.local', endpoint = '/api/library/backup';
 let cookie = '';
 async function request(path, payload) {

@@ -71,6 +71,20 @@
       "when": 1796492000000,
       "tag": "0009_baidu_object_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797084000000,
+      "tag": "0011_invitation_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797091200000,
+      "tag": "0012_account_security",
+      "breakpoints": true
     }
   ]
 }

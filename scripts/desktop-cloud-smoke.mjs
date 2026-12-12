@@ -38,8 +38,10 @@ async function launchFixture() {
  if(gen.error?.code==='ENOENT'&&process.platform==='win32')gen=spawnSync(path.join(process.env.ProgramFiles,'Git/usr/bin/openssl.exe'),args,{windowsHide:true});
  if(gen.status!==0)throw Error('OpenSSL is required for the isolated test TLS certificate');
  const cert=fs.readFileSync(certFile);
- const fixture=await createLocalRuntime({dataDirectory:path.join(fixtureDirectory,'test-cloud'),key:crypto.randomBytes(32).toString('base64'),migrationsDirectory:path.join(root,'drizzle'),workerURL:worker});
+ const fixture=await createLocalRuntime({testOpenSignup:true,dataDirectory:path.join(fixtureDirectory,'test-cloud'),key:crypto.randomBytes(32).toString('base64'),migrationsDirectory:path.join(root,'drizzle'),workerURL:worker});
+ let signIns=0;
  async function serve(req,res){
+  if(req.url==='/api/auth/login'&&req.method==='POST')signIns++;
   if(req.headers.host!==new URL(cloud).host){res.writeHead(403);res.end();return}
   const bytes=[];
   for await(const chunk of req)bytes.push(chunk);
@@ -65,6 +67,7 @@ async function launchFixture() {
    assertNoImageBytes(profile,imageMarker);
   }
   await launch('write');
+  assert.equal(signIns,3,'only the first login for each of the three isolated sessions');
   const library=path.join(profile,'library');
   assert(!fs.existsSync(library),'a fresh cloud desktop must not create a local material library');
   const auth=await fixture.fetch(new Request(cloud+'/api/auth/login',{method:'POST',headers:{origin:cloud,'content-type':'application/json'},body:JSON.stringify({email:'sync@example.test',password:'isolated-desktop-test-password'})}));
@@ -83,6 +86,7 @@ async function launchFixture() {
   fs.writeFileSync(path.join(library,'atlas.sqlite'),legacy);
   fs.writeFileSync(path.join(library,'objects','old-original'),legacy);
   await launch('restart');
+  assert.equal(signIns,4,'only the explicit account switch may submit a password after restarting');
   assert.deepEqual(fs.readdirSync(library).sort(),['atlas.sqlite','objects']);
   assert.deepEqual(fs.readdirSync(path.join(library,'objects')),['old-original']);
   assert.deepEqual(fs.readFileSync(path.join(library,'atlas.sqlite')),legacy);
@@ -167,15 +171,50 @@ async function exercise() {
   assert(!labels(menu.items).some(name=>/本地素材库|本地备份|打开数据目录/.test(name)),'cloud-only menu must not offer local storage');
   const image=fs.readFileSync(path.join(process.env.ATLAS_QA_FIXTURE,'Desktop-upload.png'));
   if(process.env.ATLAS_QA_PHASE==='restart'){
-   if(await run(desktop,'document.querySelector("#app")?.hidden'))await login(desktop,same);
-   await until(()=>rendered(desktop,'Edited-while-closed'),'server edit while desktop was closed');
+   await until(()=>rendered(desktop,'Edited-while-closed'),'restored desktop session after process restart',10000);
+   assert(await run(desktop,'document.querySelector("#authScreen").hidden && document.querySelector("#userName").textContent.includes("sync@example.test")'));
    const copy=await run(desktop,`(async()=>{const j=await fetch('/api/library?view=library').then(r=>r.json());const asset=j.roles.find(r=>r.name==='Edited-while-closed');return Array.from(new Uint8Array(await fetch(asset.downloadUrl).then(r=>r.arrayBuffer())))})()`);
    assert.deepEqual(Buffer.from(copy),image);
+   const signedOut=()=>until(()=>run(desktop,'document.querySelector("#app").hidden && !document.querySelector("#authScreen").hidden && !document.querySelector("#content").textContent'),'signed out with no cached cards',8000);
+   await run(desktop,'document.querySelector("#logoutButton").click()');
+   await signedOut();
+   // The UI locks immediately. Independently require server acknowledgement and cookie removal.
+   await until(()=>run(desktop,'!localStorage.getItem("atlas-pending-logout")'),'logout acknowledgement after local lock',8000);
+   assert.equal((await desktopSession.cookies.get({url:cloud,name:'__Host-atlas'})).length,0);
+   await desktop.loadURL(cloud+'/');await signedOut();
+   await login(desktop,{...same,email:'other@example.test'});
+   await desktop.loadURL(cloud+'/');
+   await until(()=>run(desktop,'!document.querySelector("#app").hidden && document.querySelector("#userName").textContent.includes("other@example.test") && !!document.querySelector("#content").textContent'),'restores only the newly selected account',8000);
+   assert(!await rendered(desktop,'Edited-while-closed'));
+   console.log('PASS: desktop restart reused the session, explicit logout survived reopening, switching accounts restored only the new library.');
    clearTimeout(watchdog);app.exit(0);return;
   }
   const browser=new BrowserWindow({show:true,width:900,height:700,webPreferences:{session:browserSession,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
   await browser.loadURL(cloud+'/');
   await Promise.all([login(desktop,same),login(browser,same)]);
+  for(const win of [desktop,browser]){
+   // A background Electron window has an activeElement but does not paint :focus.
+   const devtools=win.webContents.debugger;
+   devtools.attach();
+   try {
+    await devtools.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+    await run(win,'document.querySelector("#accountButton").click()');
+    await until(()=>run(win,'!!document.querySelector("#passwordForm")'),'account security fields',6000);
+    const clipped=await run(win,`(()=>{
+     const form=document.querySelector('#passwordForm'),body=form.closest('.dialog-body');
+     return ['oldPassword','password','confirm'].filter(name=>{
+      const input=form.elements[name];
+      input.focus();
+      const style=getComputedStyle(input),frame=body.getBoundingClientRect(),field=input.getBoundingClientRect();
+      const ring=Math.max(0,parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset));
+      return document.activeElement!==input || style.outlineStyle==='none' ||
+       field.left-ring<frame.left-1 || field.right+ring>frame.left+body.clientWidth+1;
+     });
+    })()`);
+    assert.deepEqual(clipped,[],'account password focus must remain visible at both scroll edges');
+    await run(win,'document.querySelector("#closeModal").click()');
+   } finally { devtools.detach() }
+  }
   async function checkFilterLayout(win){
    const layout=await run(win,`(()=>{
     const filters=document.querySelector('#filters'),rows=new Map();
@@ -270,6 +309,7 @@ async function exercise() {
   await until(()=>run(browser,'innerWidth>760'),'restored browser viewport',5000);
   const [a,b]=await Promise.all([desktopSession,browserSession].map(s=>s.cookies.get({url:cloud,name:'__Host-atlas'})));
   assert(a[0]?.value&&b[0]?.value&&a[0].value!==b[0].value,'independent sessions required');
+  for(const [cookie] of [a,b])assert(cookie.secure&&cookie.httpOnly&&!cookie.session&&cookie.expirationDate>Date.now()/1000,'persistent protected session required');
   const vis=await Promise.all([desktop,browser].map(w=>run(w,'document.visibilityState')));
   assert.deepEqual(vis,['visible','visible']);
   assert.equal(await run(browser,'typeof globalThis.atlasDesktop'),'undefined');
@@ -294,7 +334,8 @@ async function exercise() {
    assert.equal(result.status,200,JSON.stringify(result.body));
    return result.body.role;
   };
-  assert.match(await run(desktop,'document.querySelector("#syncStatus").textContent'),/上次同步/);
+  for(const win of [desktop,browser])assert(await run(win,'document.querySelector("#syncStatus").hidden && !document.querySelector("#syncStatus").textContent'),'no timestamp after successful sync');
+  await until(()=>rendered(browser,'Web-created'),'web upload visible after browser sync');
   await run(browser,'document.querySelector(".cover[data-detail]").click()');
   await until(()=>run(browser,'!!document.querySelector("#editRole")'),'browser detail');
   await run(browser,'document.querySelector("#editRole").click();document.querySelector("#editForm [name=name]").value="unsaved-local"');
@@ -306,6 +347,10 @@ async function exercise() {
   await until(()=>run(browser,'document.querySelector(".dialog-head h2")?.textContent==="Desktop-renamed"'),'load renamed asset on request');
   await run(browser,'document.querySelector("#closeModal").click()');
   const outbound=await until(()=>rendered(browser,'Desktop-renamed'),'desktop rename to render in browser');
+  await browser.loadURL(cloud+'/');
+  await until(()=>rendered(browser,'Desktop-renamed'),'restored browser session',9000);
+  assert((await browserSession.cookies.get({url:cloud,name:'__Host-atlas'}))[0]?.value===b[0].value,'browser must reuse the active session');
+  console.log('PASS: web reload opened the same library without submitting credentials.');
   // Create two children from the web session, then use the desktop search UI.
   for(const name of ['侧脸甲','侧脸乙']){
    const status=await run(browser,`(async()=>{

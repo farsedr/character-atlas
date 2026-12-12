@@ -56,7 +56,7 @@ async function analyze(role, material) {
 }
 
 try {
-  runtime = await createLocalRuntime({dataDirectory:directory, workerURL:new URL('../dist/server/index.js', import.meta.url),
+  runtime = await createLocalRuntime({testOpenSignup:true,dataDirectory:directory, workerURL:new URL('../dist/server/index.js', import.meta.url),
     migrationsDirectory:fileURLToPath(new URL('../drizzle/', import.meta.url)), key:Buffer.alloc(32, 7).toString('base64')});
   await register('source@example.com');
   const main = await analyze(await upload('主图'), '金属');

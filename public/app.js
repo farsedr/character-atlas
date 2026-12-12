@@ -3,7 +3,8 @@ const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>
 const state={user:null,roles:[],collections:[],drafts:[],labels:[],projects:[],recycle:[],view:"library",filters:{},selected:new Set(),recycleSelected:new Set(),page:1,analysisEnabled:false,authMode:"login",editTags:[]};
 let uploadSession=new AbortController();
 function stopUploadSession(){
- flushTaskReceipts();uploadSession.abort();
+ $("#securityPrompt")?.close();
+ closeImageViewer?.();flushTaskReceipts();uploadSession.abort();
  backgroundBaidu=null;
  for(const job of uploadJobs.values())for(const item of job.items)if(item.previewUrl)URL.revokeObjectURL?.(item.previewUrl);
  uploadJobs.clear();
@@ -14,11 +15,15 @@ function currentUpload(job){
 let libraryExtrasUpdated=0,libraryMutation=0;
 async function api(path,options={}){
  const session=uploadSession,expectedOwner=state.user?.id&&!path.startsWith("/api/auth/")?{"X-Atlas-Owner":state.user.id}:{};
+ const signedIn=!!state.user;
+ if(signedIn&&!options.signal)options={...options,signal:session.signal};
  options.signal?.throwIfAborted();
  const r=await fetch(path,{credentials:"same-origin",...options,headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...expectedOwner,...options.headers}});
  let b;try{b=await r.json()}catch{throw Object.assign(new Error("服务暂不可用（HTTP "+r.status+"），请稍后重试"),{status:r.status})}
  options.signal?.throwIfAborted();
- if(!r.ok){if(r.status===401&&session===uploadSession&&!path.startsWith("/api/auth/")){if(!$("#closeModal")?.disabled)showAuth();else stopUploadSession()}throw Object.assign(new Error(b.error||"操作失败"),{status:r.status,duplicate:b.duplicate})}if(options.method&&options.method!=="GET"&&path!=="/api/upload-state"&&!path.startsWith("/api/storage/baidu")){libraryExtrasUpdated=0;libraryMutation++}return b;
+ if(signedIn)session.signal.throwIfAborted();
+ if(!r.ok){if(r.status===401&&session===uploadSession&&!path.startsWith("/api/auth/"))showAuth();throw Object.assign(new Error(b.error||"操作失败"),{status:r.status,code:b.code,duplicate:b.duplicate})}
+ if(options.method&&options.method!=="GET"&&path!=="/api/upload-state"&&!path.startsWith("/api/storage/baidu")){libraryExtrasUpdated=0;libraryMutation++}return b;
 }
 const post=(path,b,signal)=>api(path,{method:"POST",body:JSON.stringify(b),signal});
 
@@ -85,8 +90,8 @@ async function bindSkillControls(){const render=async()=>{const result=await api
 function toast(s){const message=$("#toast");message.textContent=s;message.style.display="block";if(message.showPopover){message.setAttribute("popover","manual");if(message.matches(":popover-open"))message.hidePopover();message.showPopover()}clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>{if(message.hidePopover&&message.matches(":popover-open"))message.hidePopover();message.style.display="none"},5000)}
 let detailRequest=0,detailAbort=null;
 function cancelDetailRequest(){detailRequest++;detailAbort?.abort();detailAbort=null}
-function modal(title,body){cancelDetailRequest();$("#modal").dataset.kind="";$("#modalContent").innerHTML='<div class="dialog-head"><h2>'+esc(title)+'</h2><button id="closeModal" aria-label="关闭">×</button></div><div class="dialog-body">'+body+'</div>';$("#closeModal").onclick=()=>$("#modal").close();if(!$("#modal").open)$("#modal").showModal()}
-function showAuth(){stopUploadSession();cancelDetailRequest();libraryRequest++;libraryAbort?.abort();libraryExtrasUpdated=0;loadedLibraryURL="";loadingLibraryURL="";codexLocal.token="";codexLocal.connected=false;codexLocal.models=[];codexLocal.providers={};closeFilterPopover();state.user=null;state.roles=[];state.collections=[];state.drafts=[];state.labels=[];state.projects=[];state.recycle=[];state.selected.clear();state.recycleSelected.clear();state.collectionPage=null;state.detailRelatives=[];state.draftCursor=null;$("#app").hidden=true;$("#authScreen").hidden=false;$("#modal").close();$("#userName").textContent="";$("#content").innerHTML=""}
+function modal(title,body){closeImageViewer?.();cancelDetailRequest();$("#modal").dataset.kind="";$("#modalContent").innerHTML='<div class="dialog-head"><h2>'+esc(title)+'</h2><button id="closeModal" aria-label="关闭">×</button></div><div class="dialog-body">'+body+'</div>';$("#closeModal").onclick=()=>$("#modal").close();if(!$("#modal").open)$("#modal").showModal()}
+function showAuth(){clearSessionView();stopUploadSession();cancelDetailRequest();libraryRequest++;libraryAbort?.abort();libraryExtrasUpdated=0;loadedLibraryURL="";loadingLibraryURL="";codexLocal.token="";codexLocal.connected=false;codexLocal.models=[];codexLocal.providers={};closeFilterPopover();state.user=null;state.roles=[];state.collections=[];state.drafts=[];state.labels=[];state.projects=[];state.recycle=[];state.selected.clear();state.recycleSelected.clear();state.collectionPage=null;state.detailRelatives=[];state.draftCursor=null;$("#app").hidden=true;authMode("login");$("#authScreen").hidden=false;$("#modal").close();$("#userName").textContent="";$("#content").innerHTML=""}
 // Scene styles load with the document to avoid the old login theme flashing.
 const scene=document.querySelector(".character-scene");
 const scenePictures=["/scene-palace.png","/scene-blue.png","/scene-gold.png","/scene-silver.png","/scene-qingxiao-portrait.png","/scene-qingxiao-full.png"];
@@ -94,25 +99,127 @@ const sceneLayers=scene.querySelectorAll(".scene-image");let sceneIndex=0,sceneC
 // Subsequent backgrounds load only when their rotation is due.
 sceneLayers[1].addEventListener("transitionend",e=>{if(e.propertyName!=="opacity"||!sceneChanging)return;sceneLayers[0].style.backgroundImage=sceneLayers[1].style.backgroundImage;sceneLayers[0].style.backgroundPosition=sceneLayers[1].style.backgroundPosition;sceneLayers[1].style.transition="none";sceneLayers[1].classList.remove("is-active");void sceneLayers[1].offsetWidth;requestAnimationFrame(()=>{sceneLayers[1].style.transition="";sceneChanging=false})});
 setInterval(()=>{if(sceneChanging||document.hidden||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)return;sceneChanging=true;const nextIndex=(sceneIndex+1)%scenePictures.length,img=new Image();img.onerror=()=>{sceneChanging=false};img.onload=()=>{sceneLayers[1].style.backgroundImage='url("'+scenePictures[nextIndex]+'")';sceneLayers[1].style.backgroundPosition=nextIndex>=4?"center 28%":"center";requestAnimationFrame(()=>requestAnimationFrame(()=>{sceneLayers[1].classList.add("is-active");sceneIndex=nextIndex}))};img.src=scenePictures[nextIndex]},20000);
-const remember=document.createElement("div");remember.id="rememberRow";remember.innerHTML='<button id="rememberPassword" type="button" aria-pressed="false">记住密码</button>';$("#authSubmit").before(remember);
-let rememberedLogin=null;
-function loginVault(action,value){return new Promise((resolve,reject)=>{const open=indexedDB.open("atlas-login-vault",1);open.onupgradeneeded=()=>open.result.createObjectStore("credentials");open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction("credentials",action==="read"?"readonly":"readwrite"),store=tx.objectStore("credentials");const request=action==="read"?store.get("login"):action==="save"?store.put(value,"login"):store.delete("login");let result;request.onsuccess=()=>result=request.result;tx.oncomplete=()=>{db.close();resolve(result)};tx.onerror=()=>{db.close();reject(tx.error)}}})}
-async function saveRememberedLogin(email,password){rememberedLogin={email,password};localStorage.setItem("atlas-login-preference",JSON.stringify({email}));if(!globalThis.indexedDB||!crypto.subtle)return;const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]),iv=crypto.getRandomValues(new Uint8Array(12)),encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(password));await loginVault("save",{email,key,iv,encrypted})}
-async function restoreRememberedLogin(){try{let saved=rememberedLogin;if(!saved&&globalThis.indexedDB&&crypto.subtle){const record=await loginVault("read");if(record)saved={email:record.email,password:new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:record.iv},record.key,record.encrypted))}}if(!saved&&localStorage.getItem("atlas-login-preference")&&window.PasswordCredential&&navigator.credentials?.get){const credential=await navigator.credentials.get({password:true,mediation:"silent"});if(credential)saved={email:credential.id,password:credential.password}}const fields=$("#authForm").elements;if(saved&&state.authMode==="login"&&!state.user&&$("#rememberPassword").getAttribute("aria-pressed")==="true"&&(!fields.email.value||fields.email.value===saved.email)&&!fields.password.value){rememberedLogin=saved;fields.email.value=saved.email;fields.password.value=saved.password}}catch{}}
-$("#rememberPassword").onclick=()=>{const enabled=$("#rememberPassword").getAttribute("aria-pressed")!=="true";$("#rememberPassword").setAttribute("aria-pressed",String(enabled));if(!enabled){rememberedLogin=null;localStorage.removeItem("atlas-login-preference");if(globalThis.indexedDB)loginVault("delete").catch(()=>{})}else restoreRememberedLogin()};
+const remember=document.createElement("div");
+remember.id="rememberRow";
+remember.innerHTML='<button id="rememberPassword" type="button" aria-pressed="true" title="仅在个人设备开启，共用设备请关闭">保持登录 14 天</button>';
+$("#authSubmit").before(remember);
+
+// Only a preference and non-secret identifiers live on this device. Retire the old password vault.
+try{localStorage.removeItem("atlas-login-preference")}catch{}
+try{globalThis.indexedDB?.deleteDatabase("atlas-login-vault")}catch{}
+const keepLogin=$("#rememberPassword");
+try{keepLogin.setAttribute("aria-pressed",String(localStorage.getItem("atlas-keep-login")!=="0"))}catch{keepLogin.setAttribute("aria-pressed","false")}
+keepLogin.onclick=()=>{
+ const keep=keepLogin.getAttribute("aria-pressed")!=="true";
+ keepLogin.setAttribute("aria-pressed",String(keep));
+ try{localStorage.setItem("atlas-keep-login",keep?"1":"0")}catch{}
+};
+function loginDeviceId(){
+ if(!globalThis.crypto?.randomUUID)return "";
+ const fresh=()=>crypto.randomUUID();
+ try{
+  let id=localStorage.getItem("atlas-device-id");
+  if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)){
+   id=fresh();localStorage.setItem("atlas-device-id",id);
+  }
+  return id;
+ }catch{return fresh()}
+}
+
+const pendingLogoutKey="atlas-pending-logout",sessionChangeKey="atlas-session-changed";
+const logoutWaiting="本机已锁定，联网后将自动完成退出。";
+let authEpoch=0,signedInSession="",volatileLogout="",logoutAttempt=null,logoutTimer;
+function pendingLogout(){
+ if(volatileLogout)return volatileLogout;
+ for(const name of ["localStorage","sessionStorage"]){
+  try{const ticket=window[name].getItem(pendingLogoutKey);if(ticket)return ticket}catch{}
+ }
+ return "";
+}
+function queueLogout(ticket){
+ for(const name of ["localStorage","sessionStorage"]){
+  try{window[name].setItem(pendingLogoutKey,ticket);return}catch{}
+ }
+ volatileLogout=ticket;
+}
+function rememberSessionId(result,notify=true){
+ signedInSession=result.sessionId||"";
+ if(notify&&signedInSession){
+  // Notify tabs sharing this cookie, but do not persist the active session identifier.
+  try{localStorage.setItem(sessionChangeKey,signedInSession);localStorage.removeItem(sessionChangeKey)}catch{}
+ }
+}
+function clearSessionView(){
+ authEpoch++;signedInSession="";
+ $("#app").hidden=true;
+ $("#modalContent").replaceChildren();
+ clearTimeout(state.toastTimer);
+ $("#toast").textContent="";$("#toast").style.display="none";
+}
+function authLock(action){
+ return navigator.locks?.request?navigator.locks.request("atlas-session-cookie",action):action();
+}
+function finishLogout(){
+ const ticket=pendingLogout();
+ if(!ticket)return Promise.resolve(true);
+ if(logoutAttempt)return logoutAttempt;
+ clearTimeout(logoutTimer);
+ logoutAttempt=authLock(async()=>{
+  if(pendingLogout()!==ticket)return !pendingLogout();
+  // POST only for this exact session. A later sign-in must never be signed out by an old retry.
+  try{
+   await post("/api/auth/logout",{sessionId:ticket},AbortSignal.timeout(8000));
+  }catch(error){
+   if(error.status!==401&&error.code!=="SESSION_CHANGED"){
+    if(pendingLogout()===ticket&&!state.user){
+     $("#authError").textContent=logoutWaiting;
+     logoutTimer=setTimeout(retryLogout,15000);
+    }
+    return false;
+   }
+  }
+  if(volatileLogout===ticket)volatileLogout="";
+  for(const name of ["localStorage","sessionStorage"]){
+   try{const store=window[name];if(store.getItem(pendingLogoutKey)===ticket)store.removeItem(pendingLogoutKey)}catch{}
+  }
+  if(!pendingLogout()&&$("#authError").textContent===logoutWaiting)$("#authError").textContent="";
+  return !pendingLogout();
+ }).finally(()=>{logoutAttempt=null});
+ return logoutAttempt;
+}
+function retryLogout(){
+ if(!state.user&&pendingLogout())void finishLogout();
+}
+window.addEventListener("online",retryLogout);
+window.addEventListener("pageshow",event=>{
+ // A frozen page can miss other tabs' storage events. Check the server before revealing the library.
+ if(event.persisted&&state.user){
+  showAuth();$("#authScreen").hidden=true;
+  void restoreSession();
+ }else retryLogout();
+});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)retryLogout()});
+window.addEventListener("storage",event=>{
+ if(event.key===pendingLogoutKey){
+  if(event.newValue&&(!signedInSession||signedInSession===event.newValue)){
+   showAuth();
+   if(pendingLogout())$("#authError").textContent=logoutWaiting;
+  }
+  if(!event.newValue&&$("#authError").textContent===logoutWaiting)$("#authError").textContent="";
+ }
+ if(event.key===sessionChangeKey&&event.newValue&&event.newValue!==signedInSession&&state.user)showAuth();
+});
 document.addEventListener("visibilitychange",()=>document.body.classList.toggle("scene-paused",document.hidden));
 function authMode(mode){
  state.authMode=mode;$("#authError").textContent="";$("#authForm").reset();
- $("#nameLabel").hidden=mode!=="register";$("#confirmLabel").hidden=mode==="login";$("#recoveryLabel").hidden=mode!=="recover";
- $("#authTitle").textContent={login:"登录你的素材库",register:"注册账号",recover:"找回密码"}[mode];
- $("#authHint").textContent=mode==="register"?(state.ownerSetup?"注册后，你现有的素材将归属到这个账号。":"每个用户独立注册，素材库与其他账号完全隔离。"):"使用同一个账号，在不同设备继续整理。";
- $("#passwordLabel").textContent=mode==="recover"?"新密码":"密码";$("#authSubmit").textContent={login:"登录",register:"注册",recover:"重设密码"}[mode];
+ const registering=mode==="register",invite=$("#authForm").elements.inviteCode;
+ $("#inviteCodeLabel").hidden=invite.disabled=!registering;
+ invite.required=registering;
+ $("#nameLabel").hidden=!registering;$("#confirmLabel").hidden=mode==="login";$("#recoveryLabel").hidden=mode!=="recover";
+ $("#authTitle").textContent={login:"登录你的素材库",register:"账号注册",recover:"找回密码"}[mode];
+ $("#authHint").textContent={login:"仅限受邀用户使用。首次使用请点击「账号注册」。",register:"请填写自己的邮箱和站主提供的一次性邀请码。",recover:"请使用账号邮箱和注册时保存的恢复代码。"}[mode];
+ $("#passwordLabel").textContent=mode==="recover"?"新密码":"密码";$("#authSubmit").textContent={login:"登录",register:"创建账号",recover:"重设密码"}[mode];
  $("#authForm").elements.password.autocomplete=mode==="login"?"current-password":"new-password";
- $("#rememberRow").hidden=mode!=="login";
- let remembered;try{remembered=JSON.parse(localStorage.getItem("atlas-login-preference")||"null")}catch{}
- $("#rememberPassword").setAttribute("aria-pressed",String(!!remembered));
- if(mode==="login"&&remembered)$("#authForm").elements.email.value=remembered.email||"";
- if(mode==="login"&&remembered)restoreRememberedLogin();
 }
 async function loginReady(user){stopUploadSession();uploadSession=new AbortController();state.user=user;restoreTaskReceipts(user.id);updateSyncLabel(null);globalThis.resumeBaiduBackup?.();loadCodexPreference();if(globalThis.atlasDesktop)pairDesktopModel();state.filters={};state.selected.clear();state.view="library";$("#authScreen").hidden=true;$("#app").hidden=false;$("#userName").textContent=user.name+" · "+user.email;await refresh()}
 function recoveryDialog(code){
@@ -121,20 +228,54 @@ function recoveryDialog(code){
  $("#savedRecovery").onclick=()=>$("#modal").close();
 }
 $("#authForm").onsubmit=async e=>{
- e.preventDefault();const form=e.currentTarget,b=Object.fromEntries(new FormData(form));
- if(state.authMode!=="login"&&b.password!==b.confirmPassword){$("#authError").textContent="两次输入的密码不一致";return}
- $("#authSubmit").disabled=true;$("#authError").textContent="";
- try{const r=await post("/api/auth/"+state.authMode,b);if(state.authMode==="login"){if($("#rememberPassword").getAttribute("aria-pressed")==="true"){try{await saveRememberedLogin(b.email,b.password)}catch{toast("密码仅在本次页面保留；请允许浏览器保存本站数据")}if(window.PasswordCredential&&navigator.credentials?.store)try{await navigator.credentials.store(new PasswordCredential({id:b.email,password:b.password,name:r.user.name}))}catch{}}else{rememberedLogin=null;localStorage.removeItem("atlas-login-preference");if(globalThis.indexedDB)await loginVault("delete").catch(()=>{})}}form.reset();await loginReady(r.user);if(r.recoveryCode)recoveryDialog(r.recoveryCode)}catch(e){$("#authError").textContent=e.message}finally{$("#authSubmit").disabled=false}
+ e.preventDefault();
+ if($("#authScreen").hidden||$("#authSubmit").disabled)return;
+ const mode=state.authMode,form=e.currentTarget,b=Object.fromEntries(new FormData(form));
+ if(mode==="register"){
+  b.inviteCode=b.inviteCode.trim();
+  if(!b.inviteCode){$("#authError").textContent="请输入站主提供的邀请码";return}
+ }
+ if(mode!=="login"&&b.password!==b.confirmPassword){$("#authError").textContent="两次输入的密码不一致";return}
+ const controls=document.querySelectorAll("#authSubmit,#rememberPassword,[data-auth]");
+ controls.forEach(el=>el.disabled=true);$("#authError").textContent="";
+ const epoch=authEpoch;
+ b.remember=keepLogin.getAttribute("aria-pressed")==="true";
+ b.deviceId=loginDeviceId();
+ try{
+  if(pendingLogout()&&!await finishLogout())throw Error(logoutWaiting);
+  let r;
+  for(;;){
+   if(epoch!==authEpoch)return;
+   try{
+    r=await authLock(()=>{
+     if(epoch!==authEpoch||pendingLogout())throw Error("登录状态已变化，请重试。");
+     return post("/api/auth/"+mode,b);
+    });
+    break;
+   }catch(error){
+    if(epoch!==authEpoch)return;
+    if(mode!=="register"||error.code!=="EMAIL_VERIFICATION_REQUIRED")throw error;
+    b.emailCode=await securityEmailCode(error.message);
+    if(!b.emailCode)return;
+   }
+  }
+  if(epoch!==authEpoch||pendingLogout())return;
+  rememberSessionId(r);form.reset();
+  await loginReady(r.user);
+  if(epoch!==authEpoch||state.user?.id!==r.user.id)return;
+  globalThis.showSecurityNotice?.(r);
+  if(r.recoveryCode)recoveryDialog(r.recoveryCode)
+ }catch(e){if(epoch===authEpoch)$("#authError").textContent=e.message}
+ finally{controls.forEach(el=>el.disabled=false)}
 };
 document.querySelectorAll("[data-auth]").forEach(b=>b.onclick=()=>authMode(b.dataset.auth));
 let libraryRequest=0,loadedLibraryURL="",loadingLibraryURL="",libraryAbort=null;
-let lastLibrarySync="";
 function updateSyncLabel(result){
  const label=$("#syncStatus");if(!label)return;
- if(result===null)lastLibrarySync="";
- if(result==="success")lastLibrarySync=new Date().toLocaleTimeString("zh-CN",{hour12:false});
- const prefix=navigator.onLine===false?"已离线":result==="error"?"同步失败":"";
- label.textContent=[prefix,lastLibrarySync?"上次同步 "+lastLibrarySync:""].filter(Boolean).join(" · ");
+ const message=navigator.onLine===false?"已离线":result==="error"?"同步失败":"";
+ label.dataset.state=message?"error":result==="success"?"synced":"pending";
+ label.textContent=message;
+ label.hidden=!message;
 }
 window.addEventListener("offline",()=>updateSyncLabel("offline"));
 function watchAssetRevision(role,container,editing=false){
@@ -451,7 +592,7 @@ function renderAuxiliary(){
  }
 }
 function recycleSelection(){const count=state.recycleSelected.size;$("#recycleCount").textContent="已选 "+count+" 项";$("#purgeSelected").disabled=!count;$("#clearRecycle").disabled=!state.recycle.length;setTextSelection($("#recycleAll"),!!state.recycle.length&&state.recycle.every(r=>state.recycleSelected.has(r.identity)),count>0&&count<state.recycle.length)}
-async function purgeDialog(roles,clear=false){if(!roles.length)return;const session=uploadSession;let storage=backgroundBaidu;try{if(!storage)storage=await loadBaiduStatus()}catch(e){if(!session.signal.aborted)toast(e.message);return}if(session.signal.aborted)return;const primary=storage.primaryStorage==="baidu",items=roles.map(r=>({identity:r.identity,revision:r.revision}));modal(clear?"清空回收站":"永久删除素材",'<p>将永久删除这 '+items.length+' 份素材及其集合和原文件，删除后无法恢复。</p>'+(primary?'<p class="form-note">同时删除这些素材由本站写入百度网盘的原图、预览和缩略图。旧站已存在的文件仅解除本站关联。</p>':'<label class="check"><input type="checkbox" id="deleteBaiduBackup">同时删除百度网盘备份</label><p class="form-note">勾选后只删除这些素材对应的应用备份。网盘删除失败时保留网站素材和备份记录，可重新选择重试；不勾选则保留网盘文件。</p>')+'<p id="purgeError" class="error"></p><div class="dialog-actions"><button id="cancelPurge">取消</button><button id="confirmPurge" class="danger">确认永久删除</button></div>');$("#cancelPurge").onclick=()=>$("#modal").close();$("#confirmPurge").onclick=async()=>{const button=$("#confirmPurge");button.disabled=true;$("#closeModal").disabled=true;try{let deleted=0,failed=0;const deleteBaiduBackup=!!$("#deleteBaiduBackup")?.checked;for(let i=0;i<items.length;i+=25){const r=await post("/api/assets/purge",{items:items.slice(i,i+25),deleteBaiduBackup});deleted+=r.deleted;failed+=r.failed||0}await refresh(true);$("#modal").close();toast("已永久删除 "+deleted+" 项"+(failed?"；部分文件删除失败，可重新选择重试":deleted<items.length?"；部分素材已变化，请重新选择":""))}catch(e){await refresh(true);$("#purgeError").textContent=e.message;button.disabled=false}finally{if($("#closeModal"))$("#closeModal").disabled=false}}}
+async function purgeDialog(roles,clear=false){if(!roles.length)return;const session=uploadSession;let storage=backgroundBaidu;try{if(!storage)storage=await loadBaiduStatus()}catch(e){if(!session.signal.aborted)toast(e.message);return}if(session.signal.aborted)return;const primary=storage.primaryStorage==="baidu",items=roles.map(r=>({identity:r.identity,revision:r.revision}));modal(clear?"清空回收站":"永久删除素材",'<p>将永久删除这 '+items.length+' 份素材及其集合和原文件，删除后无法恢复。</p>'+(primary?'<p class="form-note">同时删除这些素材由本站写入百度网盘的原图、预览和缩略图。旧站已存在的文件仅解除本站关联。</p>':'<label class="check"><input type="checkbox" id="deleteBaiduBackup">同时删除百度网盘备份</label><p class="form-note">勾选后只删除这些素材对应的应用备份。网盘删除失败时保留网站素材和备份记录，可重新选择重试；不勾选则保留网盘文件。</p>')+'<p id="purgeError" class="error"></p><div class="dialog-actions"><button id="cancelPurge">取消</button><button id="confirmPurge" class="danger">确认永久删除</button></div>');$("#cancelPurge").onclick=()=>$("#modal").close();$("#confirmPurge").onclick=async()=>{const button=$("#confirmPurge");button.disabled=true;$("#closeModal").disabled=true;try{let deleted=0,failed=0;const deleteBaiduBackup=!!$("#deleteBaiduBackup")?.checked;for(let i=0;i<items.length;i+=25){const r=await securePost("/api/assets/purge",{items:items.slice(i,i+25),deleteBaiduBackup});deleted+=r.deleted;failed+=r.failed||0}await refresh(true);$("#modal").close();toast("已永久删除 "+deleted+" 项"+(failed?"；部分文件删除失败，可重新选择重试":deleted<items.length?"；部分素材已变化，请重新选择":""))}catch(e){await refresh(true);$("#purgeError").textContent=e.message;button.disabled=false}finally{if($("#closeModal"))$("#closeModal").disabled=false}}}
 function roleByIdentity(id){return [...state.roles,...state.recycle].find(r=>r.identity===id)}
 function assetPath(r,action=""){return"/api/assets/"+r.id+(action?"/"+action:"")+"?v="+encodeURIComponent(r.identity)}
 function groupedTags(tags){return '<dl class="analysis-tags">'+ATLAS.taxonomy.map(d=>{const names=[...new Set(tags.filter(t=>t.dimension===d.id).map(t=>t.name))];return names.length?'<div><dt>'+esc(d.name)+'</dt><dd>'+names.map(n=>'<span class="chip">'+esc(n)+'</span>').join("")+'</dd></div>':""}).join("")+'</dl>'}
@@ -463,7 +604,7 @@ function renderDetails(r,uploadContext=null){
  if(!uploadContext)watchAssetRevision(r,$("#modal .detail-copy"));
  if(r.uploadDraft&&r.uploadMode==='collection')$('#modal .detail-copy>.eyebrow').textContent='';
  if(!r.deletedAt&&r.identity){if(!(r.uploadDraft&&r.uploadMode==='collection'))wireRelatedAssets(r,uploadContext);wireProDetail(r,uploadContext);}
- $("#enlargeImage").onclick=()=>enlargeImage(r);
+ $("#enlargeImage").onclick=e=>enlargeImage(e.currentTarget);
  if(uploadContext){const back=document.createElement("button");back.type="button";back.id="returnUploadTask";back.textContent="返回任务";back.onclick=()=>openUploadTask(uploadContext.job);$("#modal .detail-copy .dialog-actions").prepend(back)}
  $("#copyPrompt").onclick=async()=>{try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(r.generationPrompt)}else{const input=document.createElement("textarea");input.value=r.generationPrompt;input.style.position="fixed";input.style.opacity="0";document.body.append(input);input.select();try{if(!document.execCommand("copy"))throw new Error("copy failed")}finally{input.remove()}}toast("提示词已复制")}catch{toast("复制失败，请手动选择提示词复制")}};
  if(!r.deletedAt){$("#editRole").onclick=()=>editRole(r,uploadContext&&!uploadContext.item.saved?uploadContext:null);$("#analyzeRole").onclick=async()=>{if(uploadContext&&!uploadContext.item.saved){const {job,item}=uploadContext;openUploadTask(job);if(job.begin)job.begin(false,item,true,true);else runUploadTask(job,true,item,true);return}const b=$("#analyzeRole");b.disabled=true;b.textContent="正在分析…";try{const result=await analyzeAsset(r,$("#detailAnalysisModel")?.value,true);analysisReview(r,result,uploadContext)}catch(e){$("#detailError").textContent=e.message;b.disabled=false;b.textContent="重试"}}}
@@ -491,13 +632,46 @@ function wireImageZoom(viewer,image){
  stage.onpointermove=e=>{if(!drag||e.pointerId!==drag.id)return;x+=e.clientX-drag.x;y+=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;draw()};
  const end=e=>{if(drag&&e.pointerId===drag.id){drag=null;draw()}};stage.onpointerup=end;stage.onpointercancel=end;stage.onlostpointercapture=end;draw();
 }
-let imageViewerRequest=0;
-async function enlargeImage(r){
- const request=++imageViewerRequest;
- let viewer=$("#imageViewer");if(!viewer){viewer=document.createElement("dialog");viewer.id="imageViewer";viewer.setAttribute("aria-label","放大素材图片");document.body.append(viewer)}
- viewer.innerHTML='<div class="image-viewer-stage"><img id="enlargedImage" src="'+esc(r.downloadUrl||r.imageUrl)+'" alt="'+esc(r.name)+'"></div>';
- const image=$("#enlargedImage"),trigger=$("#enlargeImage");if(trigger)trigger.disabled=true;
- try{await new Promise((resolve,reject)=>{let fallback=false;image.onload=resolve;image.onerror=()=>{if(!fallback&&r.imageUrl&&image.getAttribute("src")!==r.imageUrl){fallback=true;image.src=r.imageUrl}else reject(new Error("图片加载失败，请稍后重试"))};if(image.complete&&image.naturalWidth)resolve()});if(image.decode)await image.decode();if(request!==imageViewerRequest||!$("#modal").open)return;image.onload=image.onerror=null;viewer.onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();viewer.close()}};viewer.style.transform="";viewer.onclose=()=>{viewer.innerHTML="";viewer.style.transform=""};viewer.showModal();wireImageZoom(viewer,image)}catch(error){if(request===imageViewerRequest)toast("图片加载失败，请稍后重试")}finally{if(trigger)trigger.disabled=false}
+let closeImageViewer=null;
+function enlargeImage(trigger){
+ closeImageViewer?.();
+ const parent=$("#modal"),preview=trigger.querySelector("img");
+ if(!preview||!parent.open)return;
+ // Move the decoded preview instead of requesting another copy of this no-store image.
+ const viewer=document.createElement("dialog");
+ viewer.id="imageViewer";viewer.setAttribute("aria-label","放大素材图片");
+ viewer.innerHTML='<div class="image-viewer-stage"><span role="status">正在加载预览图…</span></div>';
+ const stage=viewer.firstElementChild,status=stage.firstElementChild;
+ let timer;
+ function parentClosed(){if(!parent.open)close()}
+ function close(){
+  if(closeImageViewer!==close)return;
+  closeImageViewer=null;clearTimeout(timer);
+  parent.removeEventListener("close",parentClosed);
+  preview.removeEventListener("load",ready);
+  preview.removeEventListener("error",failed);
+  if(viewer.open)viewer.close();
+  preview.removeAttribute("id");preview.removeAttribute("draggable");preview.hidden=false;
+  trigger.append(preview);viewer.remove();
+ }
+ function ready(){clearTimeout(timer);status.hidden=true;preview.hidden=false}
+ function failed(){close();toast("预览图加载失败，请重新打开重试")}
+ closeImageViewer=close;
+ viewer.onclose=close;
+ viewer.onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();close()}};
+ parent.addEventListener("close",parentClosed);
+ preview.id="enlargedImage";
+ stage.append(preview);document.body.append(viewer);
+ if(preview.complete&&preview.naturalWidth)ready();
+ else{
+  preview.hidden=true;
+  preview.addEventListener("load",ready);
+  preview.addEventListener("error",failed);
+  timer=setTimeout(failed,15000);
+  // A broken preview can be retried, but never fall back to the original.
+  if(preview.complete&&preview.src)preview.src=preview.src;
+ }
+ viewer.showModal();wireImageZoom(viewer,preview);
 }
 function pendingUploadRole(item,job){return {id:"待保存",name:item.name,filename:item.file?.name||item.name,description:item.description||"",generationPrompt:item.generationPrompt||"",tags:item.tags||[],projectNames:item.projectNames||job.projects||[],size:item.file?.size||0,createdAt:new Date(job.createdAt).toISOString(),imageUrl:item.previewUrl||"",downloadUrl:item.previewUrl||""}}
 function projectList(){return ""}
@@ -969,20 +1143,248 @@ async function modelDialog(){
  }catch(e){toast(e.message)}
 }
 $("#modelButton").onclick=modelDialog;
-async function accountDialog(){
+// Use a separate dialog to leave the invitation list or export progress intact.
+function securityPrompt({title,label,help,email=false}){
+ return new Promise((resolve,reject)=>{
+  if($("#securityPrompt"))return reject(new Error("请先完成当前确认"));
+  const dialog=document.createElement("dialog"),session=uploadSession;
+  dialog.id="securityPrompt";dialog.setAttribute("aria-labelledby","securityTitle");
+  dialog.innerHTML='<form><h2 id="securityTitle">'+esc(title)+'</h2><p class="form-note">'+esc(help)+'</p><label>'+esc(label)+
+   '<input name="secret" required '+(email?'inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"':'type="password" maxlength="128" autocomplete="current-password"')+'></label>'+
+   '<p role="alert" class="error"></p><div class="dialog-actions"><button type="button">取消</button><button class="primary" type="submit">确认</button></div></form>';
+  document.body.append(dialog);
+  const form=dialog.querySelector("form"),field=form.elements.secret,submit=form.querySelector('[type="submit"]');
+  let answer=null;
+  const ctrl=new AbortController();
+  dialog.addEventListener("close",()=>{
+   ctrl.abort();field.value="";dialog.remove();resolve(answer);
+  },{once:true});
+  form.querySelector('[type="button"]').onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   if(submit.disabled)return;
+   if(email){answer=field.value.trim();dialog.close();return}
+   const message=form.querySelector('[role="alert"]');
+   message.textContent="";submit.disabled=true;
+   try{
+    await post("/api/auth/verify",{password:field.value,sessionId:signedInSession},ctrl.signal);
+    if(dialog.open&&session===uploadSession&&!session.signal.aborted){answer=true;dialog.close()}
+   }catch(error){
+    if(dialog.open){message.textContent=error.message;field.value="";field.focus()}
+   }finally{submit.disabled=false}
+  };
+  dialog.showModal();field.focus();
+ });
+}
+function securityEmailCode(message){
+ return securityPrompt({title:"确认邀请邮箱",label:"邮箱验证码",help:message,email:true});
+}
+async function confirmAccountPassword(reason){
+ const approved=await securityPrompt({title:"确认当前密码",label:"当前密码",help:reason+"。确认后，当前设备 10 分钟内可继续操作。"});
+ if(!approved)throw new DOMException("已取消操作","AbortError");
+}
+async function ensureBackupAccess(session){
+ try{await api("/api/auth/verify",{signal:session.signal})}
+ catch(error){
+  if(error.code!=="REAUTH_REQUIRED")throw error;
+  await confirmAccountPassword("完整备份包含所有原图");
+ }
+ session.signal.throwIfAborted();
+}
+async function securePost(path,body){
+ const session=uploadSession;
+ try{return await post(path,body,session.signal)}
+ catch(error){
+  if(error.code!=="REAUTH_REQUIRED"||session!==uploadSession||session.signal.aborted)throw error;
+  await confirmAccountPassword(path==="/api/invitations"?"请确认本次邀请管理操作":"永久删除后将无法恢复");
+  session.signal.throwIfAborted();
+  return post(path,body,session.signal);
+ }
+}
+const securityLabels={
+ login:"登录",new_device:"新设备登录",register:"账号注册",recover:"找回密码",logout:"退出登录",
+ password:"修改密码",revoke_sessions:"其他设备下线",invite_create:"生成邀请码",invite_revoke:"撤销邀请码",
+ invite_pause:"暂停成员",invite_resume:"恢复成员",backup_start:"开始导出素材备份",purge:"永久删除素材"
+};
+let lastNoticeCheck=0;
+globalThis.showSecurityNotice=result=>{
+ lastNoticeCheck=Date.now();
+ if(result.newDevice)toast("这是新设备登录，可在「账号安全」查看已登录设备。");
+ else if(!result.recoveryCode)void checkDeviceNotice(true);
+};
+async function checkDeviceNotice(onRestore=false){
+ if(!state.user||!signedInSession||document.hidden||!navigator.onLine||(!onRestore&&Date.now()-lastNoticeCheck<110000))return;
+ const session=uploadSession,ref=signedInSession;
+ if(session.signal.aborted)return;
+ lastNoticeCheck=Date.now();
  try{
-  const {sessions}=await api("/api/auth/sessions");
-  modal("账号安全",'<p><strong>'+esc(state.user.name)+'</strong> · '+esc(state.user.email)+'</p><p class="note">这是你的独立账号，没有管理员或子账号归属。其他设备登录同一账号即可同步素材。密码修改或账号恢复会撤销全部旧会话。</p><h3>修改密码</h3><form id="passwordForm"><label>当前密码<input type="password" name="oldPassword" autocomplete="current-password" required></label><div class="row"><label>新密码<input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label><label>确认新密码<input name="confirm" type="password" minlength="12" autocomplete="new-password" required></label></div><p id="accountError" class="error"></p><div class="dialog-actions"><button class="primary">更新密码</button></div></form><h3>已登录设备</h3>'+sessions.map(s=>'<div class="account-session"><span>'+esc(s.agent)+'<br><span class="muted">'+date(s.created_at)+(s.current?" · 当前设备":"")+'</span></span>'+(s.current?'':'<button data-revoke="'+esc(s.hash)+'">退出此设备</button>')+'</div>').join("")+'<div class="dialog-actions"><button id="revokeAll">退出其他所有设备</button></div>');
-  $("#passwordForm").onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.currentTarget));if(b.password!==b.confirm){$("#accountError").textContent="两次新密码不一致";return}try{await api("/api/auth/password",{method:"PUT",body:JSON.stringify(b)});e.target.reset();toast("密码已更新，其他设备已退出");await accountDialog()}catch(e){$("#accountError").textContent=e.message}};
-  const revoke=async h=>{try{await api("/api/auth/sessions",{method:"DELETE",body:JSON.stringify({hash:h})});await accountDialog();toast("会话已撤销")}catch(e){toast(e.message)}};
-  $("#modalContent").querySelectorAll("[data-revoke]").forEach(b=>b.onclick=()=>revoke(b.dataset.revoke));$("#revokeAll").onclick=()=>revoke("all");
- }catch(e){toast(e.message)}
+  const {notice}=await api("/api/auth/security-notice",{signal:session.signal});
+  if(!notice||session!==uploadSession||ref!==signedInSession)return;
+  const key="atlas-notice:"+state.user.id;
+  if(Number(sessionStorage.getItem(key)||0)>=notice.at)return;
+  sessionStorage.setItem(key,String(notice.at));
+  toast("新设备登录 · "+notice.device+" · "+date(notice.at)+"，可前往「账号安全」查看。");
+ }catch{/* Transient failures should not interrupt the library. */}
+}
+setInterval(()=>checkDeviceNotice(),120000);
+document.addEventListener("visibilitychange",()=>checkDeviceNotice());
+function deviceRows(sessions){
+ return sessions.map(s=>'<div class="account-session security-device"><div><strong>'+esc(s.device||s.agent||"未知设备")+
+  '</strong> · '+esc(s.client||"网页端")+(s.current?' <span class="security-current">当前设备</span>':'')+
+  '<p class="muted">登录于 '+esc(date(s.created_at))+' · '+(s.persistent?"保持登录":"临时登录")+'</p>'+
+  '<p class="muted">最近活动 '+esc(date(s.lastSeenAt||s.created_at))+'</p></div>'+
+  (s.current?'':'<button data-revoke="'+esc(s.hash)+'">退出此设备</button>')+'</div>').join("");
+}
+function securityHistory(events){
+ return '<details id="securityHistory"><summary>安全记录<span class="muted">近 30 天</span></summary>'+
+  (events.length?events.map(e=>'<div class="security-event"><strong>'+esc(securityLabels[e.kind]||"账号操作")+
+   '</strong><span>'+esc(e.device)+'</span><time>'+esc(date(e.at))+'</time></div>').join(""):'<p class="muted">暂无安全记录</p>')+
+  (events.length===100?'<p class="muted">仅显示最近 100 条记录</p>':'')+'</details>';
+}
+function invitationDialog(){
+ modal("邀请管理",'<section id="invitePanel"><p class="muted">每个邀请码只能注册一个账号。请将不同的邀请码私下发给不同的人。</p>'+
+  '<form id="inviteForm">'+
+  '<div class="invite-options"><label>有效期<select name="days"><option value="1">24 小时</option><option value="3">3 天</option><option value="7" selected>7 天</option></select></label>'+
+  '<label>数量<select name="count">'+Array.from({length:10},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+' 个</option>').join("")+'</select></label>'+
+  '<label>备注（可选）<input name="note" maxlength="60" autocomplete="off" placeholder="仅自己可见"></label></div>'+
+  '<details class="invite-target"><summary>指定邮箱（可选）</summary>'+
+  '<label>受邀人邮箱<input name="targetEmail" type="email" maxlength="200" disabled autocomplete="off" aria-describedby="inviteMailHint"></label>'+
+  '<small class="muted" id="inviteMailHint">正在检查邮件服务…</small></details>'+
+  '<button id="refreshInvites" type="button">刷新列表</button><button id="createInvite" class="primary">生成邀请码</button></form>'+
+  '<div class="note" id="inviteResult" hidden><p id="inviteSummary" role="status"></p><div id="inviteCodes"></div><small>离开本页或生成新码后，原码将无法再次查看，请先逐个复制。</small></div>'+
+  '<p id="inviteError" class="error" role="alert"></p><h3>邀请与成员</h3><div id="inviteList" aria-live="polite"></div>'+
+  '<div class="dialog-actions"><button id="inviteBack">返回账号安全</button></div></section>');
+ const panel=$("#invitePanel"),form=$("#inviteForm"),list=$("#inviteList"),error=$("#inviteError");
+ const result=$("#inviteResult"),container=$("#inviteCodes"),session=uploadSession;
+ const {days,count,note,targetEmail}=form.elements;
+ const current=()=>session===uploadSession&&!session.signal.aborted&&panel.isConnected&&$("#modal").open;
+ let busy=false,mailReady=false,issued=[];
+ const statuses={pending:"未使用",active:"已使用 · 已启用",paused:"已使用 · 已暂停",expired:"已过期",revoked:"已撤销 · 撤销满 7 天后自动删除"};
+ const actions={pending:"revoke",active:"pause",paused:"resume"};
+ const labels={revoke:"撤销邀请",pause:"暂停使用",resume:"恢复使用"};
+ const record=id=>"记录编号 "+String(id).slice(0,8);
+ function syncOptions(){
+  count.disabled=busy||!!targetEmail.value.trim();
+  targetEmail.disabled=busy||!mailReady||count.value!=="1";
+  $("#inviteMailHint").textContent=!mailReady?"未配置邮件服务，暂不支持指定邮箱。普通邀请可正常使用。":
+   count.value!=="1"?"一次生成一个邀请码时可指定邮箱。":"仅该邮箱可注册，注册时将发送验证码。留空则无需邮件验证。";
+ }
+ count.onchange=syncOptions;
+ targetEmail.oninput=syncOptions;
+ function showCodes(items){
+  issued=items;
+  result.hidden=!items.length;
+  $("#inviteSummary").textContent=items.length?"已生成 "+items.length+" 个邀请码 · 有效期至 "+date(items[0].expiresAt):"";
+  container.replaceChildren();
+  for(const [index,item] of (items.length?items:[{code:""}]).entries()){
+   const row=document.createElement("div");
+   row.className="invite-copy";
+   row.innerHTML='<small></small><input readonly autocomplete="off"><button type="button">复制邀请码</button><button type="button">复制网址和邀请码</button>';
+   const input=row.querySelector("input"),[single,withURL]=row.querySelectorAll("button");
+   if(!index){input.id="issuedInviteCode";single.id="copyInvite";withURL.id="copyInvitationText"}
+   row.querySelector("small").textContent=item.id?record(item.id):"";
+   input.value=item.code;
+   input.setAttribute("aria-label","新生成的邀请码 "+(index+1));
+   single.onclick=()=>copy(input,false);
+   withURL.onclick=()=>copy(input,true);
+   container.append(row);
+  }
+ }
+ showCodes([]);
+ function renderList(items){
+  const pending=new Set(items.filter(item=>item.status==="pending").map(item=>item.id));
+  if(issued.some(item=>!pending.has(item.id)))showCodes(issued.filter(item=>pending.has(item.id)));
+  list.innerHTML=items.map(item=>{
+   const action=actions[item.status],label=statuses[item.status]||"未知状态";
+   const detail=[label,item.email||item.targetEmail?record(item.id):"",item.acceptedAt?"注册于 "+date(item.acceptedAt):item.status==="pending"?"有效期至 "+date(item.expiresAt):""].filter(Boolean).join(" · ");
+   return '<div class="account-session"><span>'+esc(item.email||item.targetEmail||record(item.id))+(item.note?" · "+esc(item.note):"")+'<br><small class="muted">'+esc(detail)+'</small></span>'+
+    (action?'<button type="button" data-invite-action="'+action+'" data-invite-id="'+esc(item.id)+'" data-email="'+esc(item.email||"")+'">'+labels[action]+'</button>':'')+'</div>';
+  }).join("")||'<p class="muted">暂无邀请记录</p>';
+ }
+ async function update(payload){
+  if(busy||!current())return;
+  busy=true;error.textContent="";list.setAttribute("aria-busy","true");
+  const controls=panel.querySelectorAll("#inviteForm input, #inviteForm select, #createInvite, #refreshInvites, #inviteBack, [data-invite-action]");
+  controls.forEach(el=>el.disabled=true);
+  try{
+   if(payload){
+    const reply=await securePost("/api/invitations",payload);
+    if(!current()||!reply)return;
+    if(payload.action==="create"){
+     showCodes(reply.codes||[reply]);
+     note.value="";targetEmail.value="";
+    }else{
+     if(payload.action==="revoke")showCodes(issued.filter(item=>item.id!==payload.id));
+     toast({pause:"已暂停使用",resume:"已恢复使用",revoke:"邀请已撤销"}[payload.action]);
+    }
+   }
+   const data=await api("/api/invitations",{signal:session.signal});
+   if(current()){
+    mailReady=!!data.emailBindingAvailable;
+    renderList(data.invitations);
+   }
+  }catch(e){if(current())error.textContent=e.message}
+  finally{
+   busy=false;list.removeAttribute("aria-busy");
+   controls.forEach(el=>el.disabled=false);
+   if(current())syncOptions();
+  }
+ }
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const payload={action:"create"};
+  if(days.value!=="7")payload.days=Number(days.value);
+  if(count.value!=="1")payload.count=Number(count.value);
+  if(note.value.trim())payload.note=note.value.trim();
+  if(targetEmail.value.trim())payload.targetEmail=targetEmail.value.trim();
+  update(payload);
+ };
+ list.onclick=e=>{
+  const button=e.target.closest("[data-invite-action]");
+  if(!button||busy||!current())return;
+  const {inviteAction:action,inviteId:id,email}=button.dataset;
+  if(action==="pause"&&!confirm("暂停 "+email+" 的使用权限？该账号将退出登录，已保存的素材会保留。"))return;
+  update({action,id});
+ };
+ async function copy(input,includeURL){
+  if(!current()||!input.value||result.hidden)return;
+  const text=includeURL?"拾光图鉴 "+location.origin+"/\n点击「账号注册」，使用自己的邮箱注册。\n邀请码 "+input.value:input.value;
+  try{await navigator.clipboard.writeText(text);if(current())toast(includeURL?"网址和邀请码已复制":"邀请码已复制")}
+  catch{if(current()){input.focus();input.select();toast("已选中邀请码，请手动复制")}}
+ }
+ $("#inviteBack").onclick=()=>{showCodes([]);accountDialog()};
+ $("#refreshInvites").onclick=()=>update();
+ $("#modal").addEventListener("close",()=>{issued=[];container.replaceChildren()},{once:true});
+ update();
+}
+async function accountDialog(){
+ const session=uploadSession;
+ let previous=$("#invitePanel");
+ const current=()=>session===uploadSession&&!session.signal.aborted&&(!previous||previous.isConnected&&$("#modal").open);
+ try{
+  const {sessions,canInvite,events=[]}=await api("/api/auth/sessions",{signal:session.signal});
+  if(!current())return;
+  modal("账号安全",'<p><strong>'+esc(state.user.name)+'</strong> · '+esc(state.user.email)+'</p><p class="note">每个独立账号拥有自己的素材库。同一账号可跨设备同步。修改或找回密码后，旧会话将失效。</p>'+(canInvite===true?'<div class="dialog-actions"><button type="button" id="manageInvites">邀请管理</button></div>':'')+'<h3>修改密码</h3><form id="passwordForm"><label>当前密码<input type="password" name="oldPassword" autocomplete="current-password" required></label><div class="row"><label>新密码<input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label><label>确认新密码<input name="confirm" type="password" minlength="12" autocomplete="new-password" required></label></div><p id="accountError" class="error"></p><div class="dialog-actions"><button class="primary">更新密码</button></div></form><h3>已登录设备</h3>'+deviceRows(sessions)+(sessions.length>1?'<div class="dialog-actions"><button id="revokeAll">退出其他所有设备</button></div>':'')+securityHistory(events));
+  previous=$("#passwordForm");
+  if(canInvite===true)$("#manageInvites").onclick=invitationDialog;
+  $("#passwordForm").onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.currentTarget));if(b.password!==b.confirm){$("#accountError").textContent="两次新密码不一致";return}try{const result=await authLock(()=>api("/api/auth/password",{method:"PUT",signal:session.signal,body:JSON.stringify({...b,sessionId:signedInSession})}));if(session!==uploadSession||session.signal.aborted)return;rememberSessionId(result);if(!current())return;e.target.reset();toast("密码已更新，其他设备已退出");await accountDialog()}catch(e){if(current()&&$("#accountError"))$("#accountError").textContent=e.message}};
+  const revoke=async h=>{try{await api("/api/auth/sessions",{method:"DELETE",signal:session.signal,body:JSON.stringify({hash:h,sessionId:signedInSession})});if(!current())return;await accountDialog();toast("会话已撤销")}catch(e){toast(e.message)}};
+  $("#modalContent").querySelectorAll("[data-revoke]").forEach(b=>b.onclick=()=>revoke(b.dataset.revoke));if($("#revokeAll"))$("#revokeAll").onclick=()=>revoke("all");
+ }catch(e){if(current())toast(e.message)}
 }
 $("#accountButton").onclick=accountDialog;
 $("#logoutButton").onclick=async()=>{
- const session=uploadSession;stopUploadSession();
- try{await post("/api/auth/logout",{});if(uploadSession===session){showAuth();authMode("login")}}
- catch(e){if(uploadSession===session&&state.user){uploadSession=new AbortController();await refresh(true);toast(e.message)}}
+ if(!state.user)return;
+ const ticket=signedInSession;
+ if(ticket)queueLogout(ticket);
+ showAuth();
+ if(!ticket){
+  // Compatibility with older servers that have not yet issued a session identifier.
+  try{await post("/api/auth/logout",{})}catch{$("#authError").textContent="本机已锁定，请联网后确认退出。"}
+  return;
+ }
+ $("#authError").textContent=logoutWaiting;
+ await finishLogout();
 };
 let installPrompt=null;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installPrompt=e});
@@ -994,7 +1396,33 @@ $("#modal").addEventListener("close",()=>{if(!$("#modal").open)$("#modalContent"
 $("#modal").addEventListener("cancel",e=>{if($("#closeModal")?.disabled)e.preventDefault()});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 
-(async()=>{try{const r=await api("/api/auth/me");state.ownerSetup=r.ownerSetup;authMode(r.ownerSetup?"register":"login");if(r.user&&!localStorage.getItem("atlas-login-preference"))$("#authForm").elements.email.value=r.user.email;await restoreRememberedLogin()}catch(e){$("#authError").textContent=e.message}})();
+async function restoreSession(){
+ if(pendingLogout()){
+  authMode("login");$("#authScreen").hidden=false;
+  $("#authError").textContent=logoutWaiting;
+  await finishLogout();
+  return;
+ }
+ const epoch=authEpoch;
+ try{
+  const result=await api("/api/auth/me",{cache:"no-store",signal:AbortSignal.timeout(12000)});
+  if(epoch!==authEpoch||pendingLogout())return;
+  const {user,ownerSetup}=result;
+  state.ownerSetup=ownerSetup;
+  if(user){
+   rememberSessionId(result,false);await loginReady(user);
+   if(epoch===authEpoch&&state.user?.id===user.id)globalThis.showSecurityNotice?.(result);
+   return;
+  }
+  authMode(ownerSetup?"register":"login");
+ }catch{
+  if(epoch!==authEpoch)return;
+  if(state.user)showAuth();else authMode("login");
+  $("#authError").textContent="暂时无法确认登录状态，请刷新重试或手动登录。";
+ }
+ $("#authScreen").hidden=false;
+}
+restoreSession();
 
 async function pairDesktopModel(){try{const connection=await globalThis.atlasDesktop.connection();codexLocal.baseURL=connection.baseURL;codexLocal.token=connection.token;const info=await codexRequest("health");codexLocal.models=info.models||[];codexLocal.providers=info.providers||{};codexLocal.maxConcurrent=info.maxConcurrent||5;codexLocal.connected=!!codexLocal.models.length;if(!codexLocal.models.some(m=>m.id===codexLocal.model&&(m.provider||"codex")===codexLocal.provider))chooseLocalDefault()}catch{codexLocal.connected=false}}
 

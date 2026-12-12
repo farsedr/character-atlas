@@ -3,7 +3,7 @@ const sql=new DatabaseSync(":memory:");
 for(const f of fs.readdirSync("drizzle").filter(f=>f.endsWith(".sql")).sort())sql.exec(fs.readFileSync("drizzle/"+f,"utf8"));
 const DB={prepare(q){const stmt=sql.prepare(q);let values=[];return{bind(...args){values=args;return this},async all(){return{results:stmt.all(...values)}},async first(){return stmt.get(...values)||null},async run(){const r=stmt.run(...values);return{success:true,meta:{changes:Number(r.changes)}}}}},async batch(items){sql.exec("BEGIN");try{const r=[];for(const s of items)r.push(await s.run());sql.exec("COMMIT");return r}catch(e){sql.exec("ROLLBACK");throw e}}};
 const blobs=new Map(),BUCKET={async put(k,b){blobs.set(k,new Uint8Array(b))},async get(k){const b=blobs.get(k);return b?{body:b,arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)}:null},async delete(k){blobs.delete(k)}};
-const env={DB,BUCKET,AI_CONFIG_KEY:Buffer.alloc(32,7).toString("base64")},origin="https://local.test",legacy="d1bb8e6c-e86f-403b-8267-53bd994c2aba";
+const env={DB,BUCKET,TEST_OPEN_SIGNUP:true,AI_CONFIG_KEY:Buffer.alloc(32,7).toString("base64")},origin="https://local.test",legacy="d1bb8e6c-e86f-403b-8267-53bd994c2aba";
 const call=(p,options={},cookie="")=>worker.fetch(new Request(origin+p,{...options,headers:{origin,...(cookie?{cookie}:{}),...options.headers}}),env,{});
 const post=(p,b,cookie,headers)=>call(p,{method:"POST",body:JSON.stringify(b),headers},cookie);
 const png=fs.readFileSync("public/icon-192.png"),jpg=new Uint8Array([255,216,255,224,0,0]);
