@@ -703,7 +703,24 @@ async function purgeDialog(roles,clear=false){
 }
 function roleByIdentity(id){return [...state.roles,...state.recycle].find(r=>r.identity===id)}
 function assetPath(r,action=""){return"/api/assets/"+r.id+(action?"/"+action:"")+"?v="+encodeURIComponent(r.identity)}
-function groupedTags(tags){return '<dl class="analysis-tags">'+ATLAS.taxonomy.map(d=>{const names=[...new Set(tags.filter(t=>t.dimension===d.id).map(t=>t.name))];return names.length?'<div><dt>'+esc(d.name)+'</dt><dd>'+names.map(n=>'<span class="chip">'+esc(n)+'</span>').join("")+'</dd></div>':""}).join("")+'</dl>'}
+function groupedTags(tags,editable=false){
+ const groups=new Map(ATLAS.taxonomy.map(d=>[d.id,{title:d.name,items:[]}]));
+ tags.forEach((tag,index)=>{
+  const group=groups.get(tag.dimension);
+  if(!group||(!editable&&group.items.some(item=>item.name===tag.name)))return;
+  // Keep the original index when the display order differs from the saved order.
+  group.items.push({name:tag.name,index});
+ });
+ const rows=[];
+ for(const {title,items} of groups.values()){
+  if(!items.length)continue;
+  const chips=items.map(({name,index})=>editable
+   ?'<button type="button" data-remove-tag="'+index+'" aria-label="移除'+esc(title)+'标签「'+esc(name)+'」">'+esc(name)+' ×</button>'
+   :'<span class="chip">'+esc(name)+'</span>').join("");
+  rows.push('<div><dt>'+esc(title)+'</dt><dd>'+chips+'</dd></div>');
+ }
+ return rows.length?'<dl class="analysis-tags">'+rows.join("")+'</dl>':"";
+}
 async function loadDetail(r,cursor=""){cancelDetailRequest();const ticket=detailRequest,controller=detailAbort=new AbortController(),owner=state.user?.id,result=await api("/api/assets/detail?identity="+encodeURIComponent(r.identity)+"&cursor="+encodeURIComponent(cursor),{signal:controller.signal});if(ticket!==detailRequest||state.user?.id!==owner)throw new DOMException("详情请求已取消","AbortError");state.collectionPage=result.collectionPage;state.collections=state.collections.filter(a=>a.relatedAssetIdentity!==(result.role.relatedAssetIdentity||r.identity)).concat(result.relatives.filter(a=>a.relatedAssetIdentity&&!a.uploadDraft));state.drafts=state.drafts.filter(a=>a.relatedAssetIdentity!==(result.role.relatedAssetIdentity||r.identity)).concat(result.relatives.filter(a=>a.uploadDraft));state.detailRelatives=result.relatives;restoreUploadJobs({drafts:result.relatives.filter(a=>a.uploadDraft),partial:true});return result.role}
 function details(r,uploadContext=null){if(state.serverPagination&&r.identity){loadDetail(r).then(full=>renderDetails(full,uploadContext)).catch(e=>{if(e.name!=="AbortError")toast(e.message)});return}renderDetails(r,uploadContext)}
 function renderDetails(r,uploadContext=null){
@@ -822,7 +839,7 @@ function wireManualTags(errorSelector){
  const showError=message=>{$(errorSelector).textContent=message;return false};
  function draw(){
   $(errorSelector).textContent="";
-  $("#editTags").innerHTML=state.editTags.map((t,i)=>'<button type="button" data-remove-tag="'+i+'">'+esc(t.name)+' ×</button>').join("");
+  $("#editTags").innerHTML=groupedTags(state.editTags,true);
   $("#editTags").querySelectorAll("button").forEach(b=>b.onclick=()=>{
    const i=Number(b.dataset.removeTag),t=state.editTags[i];
    if(t.dimension==="style"&&styles.families.includes(styles.canonical(t.name)))setFamily("");

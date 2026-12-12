@@ -191,6 +191,24 @@ click("#enlargeImage");visiblePreview.dispatchEvent(new w.Event("load"));await w
 assert.equal(d.querySelector("#enlargedImage"),visiblePreview);
 const zoomStage=d.querySelector(".image-viewer-stage"),zoomImage=d.querySelector("#enlargedImage");Object.defineProperty(zoomImage,"offsetWidth",{configurable:true,value:600});Object.defineProperty(zoomImage,"offsetHeight",{configurable:true,value:800});Object.defineProperty(zoomStage,"clientWidth",{configurable:true,value:600});Object.defineProperty(zoomStage,"clientHeight",{configurable:true,value:800});zoomStage.getBoundingClientRect=()=>({left:0,top:0,width:600,height:800});const wheel=new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true});zoomStage.dispatchEvent(wheel);assert(wheel.defaultPrevented);assert(Number(zoomStage.dataset.zoom)>1);assert(d.querySelector("#imageViewer").style.transform.includes("scale("));assert.equal(zoomImage.style.transform,"");assert(!zoomImage.draggable);for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),8);zoomStage.onpointerdown({button:0,pointerId:1,clientX:300,clientY:400,preventDefault(){}});zoomStage.onpointermove({pointerId:1,clientX:350,clientY:420});assert(d.querySelector("#imageViewer").style.transform.includes("translate(50px,20px)"));zoomStage.onpointerup({pointerId:1});zoomStage.dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:350,clientY:420}));assert(d.querySelector("#imageViewer").open,"releasing a dragged image must not close it");d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(d.querySelector("#imageViewer").open,"a drag ending outside must not count as a blank-area click");for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),1);assert(d.querySelector("#imageViewer").style.transform.includes("translate(0px,0px)"));assert.equal(d.querySelector(".detail-grid"),mainDetail);assert.equal(d.querySelector("#imageViewer").children.length,1);assert(!d.querySelector("#imageViewer button,#imageViewer a,#imageViewer h2"));zoomImage.getBoundingClientRect=()=>({left:0,top:0,right:600,bottom:800,width:600,height:800});d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("pointerdown",{bubbles:true,button:0,clientX:-10,clientY:-10}));d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(!d.querySelector("#imageViewer").open);assert.equal(d.querySelector(".detail-grid"),mainDetail);assert(d.querySelector("#modalContent").textContent.includes("提示词"));assert(d.querySelector(".analysis-tags dt"));assert.equal([...d.querySelectorAll(".analysis-tags dt")].filter(e=>e.textContent==="画面风格").length,1);assert(!d.querySelector(".analysis-tags dd").textContent.includes("画面风格:"));
 click("#editRole");
+{
+ const headings=()=>[...d.querySelectorAll('#editTags dt')].map(dt=>dt.textContent);
+ const row=name=>[...d.querySelectorAll('#editTags dt')].find(dt=>dt.textContent===name)?.nextElementSibling;
+ assert.deepEqual(headings(),['画面风格','题材类型','人物气质','外观年龄','时代背景','性别呈现','服饰造型','发型发色','妆容细节']);
+ assert.equal(d.querySelectorAll('#editTags > dl > div > dd').length,headings().length);
+ const add=(dim,name)=>{d.querySelector('#tagDimension').value=dim;change('#tagDimension');d.querySelector('#tagName').value=name;click('#addTag')};
+ add('hairstyle','黑发');add('material','薄纱');add('hairstyle','双马尾');
+ assert.deepEqual([...row('发型发色').querySelectorAll('button')].map(b=>b.textContent),['长发 ×','黑发 ×','双马尾 ×']);
+ assert.equal(headings()[2],'材质表现');
+ row('发型发色').querySelector('[aria-label="移除发型发色标签「黑发」"]').click();
+ assert.equal(row('发型发色').querySelectorAll('button').length,2);
+ assert(!row('发型发色').textContent.includes('黑发'));
+ assert.equal(row('妆容细节').textContent,'自然妆 ×');
+ row('材质表现').querySelector('button').click();assert(!row('材质表现'));
+ row('发型发色').querySelector('[aria-label="移除发型发色标签「双马尾」"]').click();
+ assert.equal(row('发型发色').textContent,'长发 ×');
+ d.querySelector('#tagDimension').value='style';change('#tagDimension');
+}
 click('[data-edit-family="艺术绘画"]');
 for(const tag of ['水墨','工笔','油画','水彩'])click('[data-suggest-tag="'+tag+'"]');
 assert.match(d.querySelector('#formError').textContent,/三个/);
