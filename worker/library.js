@@ -25,20 +25,25 @@ async function pagedLibrary(env,owner,url){
  const where=["owner_id=?","deleted_at IS NULL","COALESCE(json_extract(body,'$.uploadDraft'),0)=0","COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')=''"],args=[owner];
  const search=(url.searchParams.get("q")||"").slice(0,200),projectName=url.searchParams.get("project");
  if(projectName){where.push("(json_extract(body,'$.projectName')=? OR EXISTS(SELECT 1 FROM json_each(body,'$.projectNames') WHERE value=?))");args.push(projectName,projectName)}
- const match=[],matchArgs=[];
+ const match=[],matchArgs=[],termSets=[];
  if(search){match.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE((SELECT group_concat(json_extract(value,'$.name'),' ') FROM json_each(body,'$.tags')),'')||' '||COALESCE(CASE WHEN display_number IS NOT NULL THEN printf('CHAR-%05d',display_number) END,'')) LIKE ? ESCAPE '\\')");matchArgs.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
- // Use dimension-qualified terms so a synonym cannot match another category.
+ // Bind all term sets once, so many simultaneous conditions do not exhaust D1
+ // parameters. Only array indices generated here become part of the SQL.
+ function termList(values){
+  const index=termSets.push([...new Set(values)])-1;
+  return "(SELECT value FROM filter_terms, json_each(terms,'$["+index+"]'))";
+ }
+ // Alternatives use dimension-qualified terms so aliases cannot cross categories.
  function tagMatch(criteria){
   const keys=field=>criteria.flatMap(c=>c[field].map(name=>c.dim+":"+name));
   const names=keys("names"),groups=keys("groupNames");
   const dim="json_extract(t.value,'$.dimension')||':'||";
-  let condition=dim+"json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?))";
-  matchArgs.push(JSON.stringify(names));
+  let condition=dim+"json_extract(t.value,'$.name') IN "+termList(names);
   if(groups.length){
    // A shipped alias can have moved groups. Only custom tags need the stored group.
-   const known=criteria.filter(c=>c.groupNames.length).flatMap(c=>tagTerms.get(c.dim).known.map(name=>c.dim+":"+name));
-   condition+=" OR ("+dim+"COALESCE(json_extract(t.value,'$.groupName'),json_extract(t.value,'$.group_name')) IN (SELECT value FROM json_each(?)) AND "+dim+"json_extract(t.value,'$.name') NOT IN (SELECT value FROM json_each(?)))";
-   matchArgs.push(JSON.stringify(groups),JSON.stringify(known));
+   const dims=new Set(criteria.filter(c=>c.groupNames.length).map(c=>c.dim));
+   const known=[...dims].flatMap(id=>tagTerms.get(id).known.map(name=>id+":"+name));
+   condition+=" OR ("+dim+"COALESCE(json_extract(t.value,'$.groupName'),json_extract(t.value,'$.group_name')) IN "+termList(groups)+" AND "+dim+"json_extract(t.value,'$.name') NOT IN "+termList(known)+")";
   }
   return "EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE "+condition+")";
  }
@@ -46,19 +51,14 @@ async function pagedLibrary(env,owner,url){
  if(keywords.length)match[0]="("+match[0]+" OR "+tagMatch(keywords)+")";
  let filters;try{filters=JSON.parse(url.searchParams.get("filters")||"{}")}catch{throw new HttpError(400,"筛选条件无效")}
  if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)throw new HttpError(400,"筛选条件无效");
- let labels;
- for(const [key,value] of Object.entries(filters)){
-  if(!value)continue;
-  if(typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");
-  if(traitFilters.includes(key))labels??=await registry(env,owner);
-  const criterion=galleryCriterion(SEED.taxonomy,key,value,labels||[]);
-  if(!criterion)throw new HttpError(400,"筛选条件无效");
-  match.push(tagMatch([criterion]));
- }
+ const labels=["style",...traitFilters].some(key=>filters[key])?await registry(env,owner):undefined;
+ const clauses=galleryFilterClauses(SEED.taxonomy,filters,labels||[]);
+ if(!clauses)throw new HttpError(400,"筛选条件无效");
+ for(const alternatives of clauses)match.push(tagMatch(alternatives));
  // Match all criteria on one image, then paginate by its visible collection cover.
  let prefix="",matchColumns="",bindings=args;
  if(match.length){
-  prefix=`WITH hits AS (
+  prefix=`WITH filter_terms AS (SELECT ? AS terms), hits AS (
    SELECT id, json_extract(body,'$.name') AS name, nullif(json_extract(body,'$.relatedAssetIdentity'),'') AS parent
    FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL
     AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.cancelPending'),0)=0
@@ -69,14 +69,15 @@ async function pagedLibrary(env,owner,url){
   ) `;
   where.push("id IN (SELECT cover FROM matched)");
   matchColumns=", (SELECT children FROM matched WHERE cover=atlas_assets.id) AS matchCount, (SELECT firstChild FROM matched WHERE cover=atlas_assets.id) AS matchChild";
-  bindings=[owner,...matchArgs,...args];
+  matchArgs.unshift(JSON.stringify(termSets),owner);
+  bindings=[...matchArgs,...args];
  }
  const matchParent=url.searchParams.get("matchParent");
  if(matchParent){
   if(!prefix||view!=="library")throw new HttpError(400,"请选择搜索结果中的集合");
   const cursor=url.searchParams.get("after")||"";
   const found=(await query(env,prefix+"SELECT id,name FROM hits WHERE parent=? AND id>? AND parent IN (SELECT id FROM atlas_assets WHERE "+where.join(" AND ")+") ORDER BY id LIMIT 25",
-   owner,...matchArgs,matchParent,cursor,...args).all()).results;
+   ...matchArgs,matchParent,cursor,...args).all()).results;
   return json({items:found.slice(0,24),next:found.length>24?found[23].id:null});
  }
  const clause=where.join(" AND "),total=(await query(env,prefix+"SELECT COUNT(*) n FROM atlas_assets WHERE "+clause,...bindings).first()).n,pages=Math.max(1,Math.ceil(total/size)),page=Math.min(requested,pages),sort={id:"display_number,id",name:"json_extract(body,'$.name') COLLATE NOCASE,id",new:"created_at DESC,id",recent:"created_at DESC,id"}[url.searchParams.get("sort")||"id"];

@@ -55,32 +55,46 @@ const outside=()=>d.body.dispatchEvent(new w.Event('pointerdown',{bubbles:true})
 assert.deepEqual([...d.querySelectorAll('#filters .filter-trigger')].map(b=>b.firstElementChild.textContent),['画面风格','题材类型','性别呈现','服饰造型','发型发色','人物气质','妆容细节']);
 assert(!d.querySelector('[data-style-family]'));
 openList('style');assert.deepEqual(parentOptions(),['写实摄影','半写实风','动漫漫画','三维渲染','卡通插画','艺术绘画']);
-assert.equal(d.querySelector('#filterPopover .filter-clear').textContent,'不限画面风格');
+const group=(parent,...details)=>({parent,details});
+const automatic=(...groups)=>({mode:'auto',groups});
+const shownCards=()=>d.querySelectorAll('.card').length;
+const doneFilter=()=>click('#filterPopover .filter-done');
+const chips=()=>[...d.querySelectorAll('#activeFilters [data-remove-filter]')].map(b=>b.dataset.removeFilter);
+const setMode=mode=>{
+ const select=d.querySelector('#filterPopover .filter-mode');
+ assert(select&&!select.closest('[hidden]'));select.value=mode;change('#filterPopover .filter-mode');
+};
+assert.equal(d.querySelector('#filterPopover .filter-clear').textContent,'清空选择');
+assert.equal(d.querySelector('#filterPopover .filter-done').textContent,'完成');
 assert.deepEqual(detailsShown(),[]);
 chooseFilter('写实摄影');assert.equal(detailsShown().length,8);
-assert.deepEqual(currentFilters(),{style:'写实摄影'});assert.equal(d.querySelectorAll('.card').length,1);
-outside();assert(!d.querySelector('#filterPopover'));assert.deepEqual(currentFilters(),{style:'写实摄影'});
-openList('style');detailFilter('人像写真');assert.equal(d.querySelectorAll('.card').length,0);
-openList('style');detailFilter('');assert.equal(d.querySelectorAll('.card').length,1);
-openList('style');detailFilter('超写实');assert.equal(d.querySelectorAll('.card').length,1);
-openList('style');chooseFilter('半写实风');assert.deepEqual(currentFilters(),{style:'半写实风'});
-assert(!detailsShown().includes('超写实'));detailFilter('游戏原画');
-assert.deepEqual(currentFilters(),{style:'半写实风',styleDetail:'游戏原画'});
-openList('style');chooseFilter('动漫漫画');assert.deepEqual(currentFilters(),{style:'动漫漫画'});
-assert(detailsShown().includes('日系动漫'));assert(!detailsShown().includes('游戏原画'));
-click('#filterPopover .filter-clear');assert.deepEqual(currentFilters(),{});
+assert.deepEqual(chips(),['写实摄影']);assert.equal(shownCards(),1);
+outside();assert(!d.querySelector('#filterPopover'));assert.deepEqual(currentFilters(),{style:automatic(group('写实摄影'))});
+openList('style');detailFilter('人像写真');assert.equal(shownCards(),0);
+detailFilter('');assert.equal(shownCards(),1);
+detailFilter('超写实');assert.equal(shownCards(),1);
+chooseFilter('半写实风');assert(detailsShown().includes('超写实'));detailFilter('游戏原画');
+assert.deepEqual(currentFilters(),{style:automatic(group('写实摄影','超写实'),group('半写实风','游戏原画'))});
+assert.equal(shownCards(),1,'Alternative styles are combined by default');
+chooseFilter('动漫漫画');assert(detailsShown().includes('日系动漫'));assert(detailsShown().includes('游戏原画'));
+chooseFilter('半写实风');assert(!detailsShown().includes('游戏原画'));assert.deepEqual(chips(),['超写实','动漫漫画']);
+click('#filterPopover .filter-clear');assert.deepEqual(currentFilters(),{});outside();
 openList('theme');assert.deepEqual(parentOptions(),['东方古风','奇幻神话','科幻未来','现实人物','自然生灵','空间静物']);
-chooseFilter('东方古风');assert.equal(d.querySelectorAll('.card').length,1);
+chooseFilter('东方古风');assert.equal(shownCards(),1);
 const historicalThemes=['仙侠','武侠','古典宫廷','民俗志怪','古风人像'];
 assert.deepEqual(detailsShown(),historicalThemes);
-detailFilter('古风人像');assert.deepEqual(currentFilters(),{theme:'东方古风',themeDetail:'古风人像'});
-assert.equal(d.querySelectorAll('.card').length,0);
-openList('theme');
-detailFilter('仙侠');assert.equal(d.querySelectorAll('.card').length,1);
-openList('theme');chooseFilter('科幻未来');assert.deepEqual(currentFilters(),{theme:'科幻未来'});
-assert.equal(d.querySelectorAll('.card').length,0);assert(!detailsShown().includes('仙侠'));
-d.querySelector('#filterPopover .filter-parent').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(d.querySelector('#filterPopover'),null);click('#clearFilters');
-openList('gender');chooseFilter('女性');assert(!d.querySelector('#filterPopover'));
+detailFilter('古风人像');assert.deepEqual(currentFilters(),{theme:automatic(group('东方古风','古风人像'))});
+assert.equal(shownCards(),0);
+detailFilter('仙侠');assert.equal(shownCards(),1);
+chooseFilter('科幻未来');assert.equal(shownCards(),1);assert(detailsShown().includes('仙侠'));
+chooseFilter('东方古风');assert.equal(shownCards(),0);assert(!detailsShown().includes('仙侠'));
+d.querySelector('#filterPopover .filter-parent').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+assert.equal(d.querySelector('#filterPopover'),null);assert.deepEqual(chips(),['科幻未来']);click('#clearFilters');
+openList('gender');chooseFilter('女性');chooseFilter('男性');
+assert.equal(shownCards(),1);assert.deepEqual(currentFilters().gender,automatic(group('女性'),group('男性')));
+chooseFilter('女性');assert.equal(shownCards(),0);
+chooseFilter('男性');assert.deepEqual(currentFilters(),{});
+chooseFilter('女性');doneFilter();assert(!d.querySelector('#filterPopover'));
 const traitGroups={
  clothing:['日常礼服','传统服饰','职业制服','幻想服装','潮流穿搭','款式配饰'],
  hairstyle:['头发长度','卷直质感','扎发披发','刘海分缝','基础发色','彩染发色'],
@@ -89,18 +103,52 @@ const traitGroups={
 };
 for(const [key,parent,term] of [['clothing','传统服饰','旗袍'],['hairstyle','头发长度','长发'],['mood','清冷沉静','清冷'],['makeup','日常妆容','自然妆']]){
  openList(key);assert.deepEqual(parentOptions(),traitGroups[key]);assert.deepEqual(detailsShown(),[]);
- chooseFilter(parent);assert.equal(currentFilters()[key],parent);assert(!currentFilters()[key+'Detail']);
- assert.equal(d.querySelectorAll('.card').length,1);
- detailFilter(term);assert.equal(d.querySelectorAll('.card').length,1);assert.equal(currentFilters()[key+'Detail'],term);
+ chooseFilter(parent);assert.deepEqual(currentFilters()[key],automatic(group(parent)));assert.equal(shownCards(),1);
+ detailFilter(term);assert.equal(shownCards(),1);assert.deepEqual(currentFilters()[key],automatic(group(parent,term)));doneFilter();
 }
-openList('hairstyle');detailFilter('短发');assert.equal(d.querySelectorAll('.card').length,0);
-openList('hairstyle');detailFilter('短发');assert.equal(d.querySelectorAll('.card').length,1);
-assert.equal(currentFilters().hairstyle,'头发长度');assert(!currentFilters().hairstyleDetail);
-openList('hairstyle');const filterSearch=d.querySelector('#filterPopover input');
+// Match all seven dimensions on a single asset, including compatible details in the same group.
+const originalRoles=w.taskChecks.state.roles;
+w.taskChecks.state.roles=[{...role,tags:[...role.tags,
+ {dimension:'clothing',name:'长裙'},{dimension:'clothing',name:'发饰'},{dimension:'hairstyle',name:'黑发'},
+ {dimension:'hairstyle',name:'双马尾'},{dimension:'mood',name:'安静'},{dimension:'makeup',name:'红唇'}]}];
+openList('style');chooseFilter('写实摄影');doneFilter();
+openList('theme');chooseFilter('东方古风');detailFilter('仙侠');doneFilter();
+openList('clothing');chooseFilter('款式配饰');detailFilter('长裙');detailFilter('发饰');assert.equal(shownCards(),1);
+detailFilter('面纱');assert.equal(shownCards(),0);detailFilter('面纱');doneFilter();
+openList('mood');detailFilter('安静');assert.equal(shownCards(),1);
+detailFilter('沉稳');assert.equal(shownCards(),0);detailFilter('沉稳');doneFilter();
+openList('makeup');chooseFilter('底妆唇色');detailFilter('红唇');assert.equal(shownCards(),1);doneFilter();
+openList('hairstyle');detailFilter('短发');assert.equal(shownCards(),1);
+detailFilter('短发');assert.deepEqual(currentFilters().hairstyle,automatic(group('头发长度','长发')));
+chooseFilter('基础发色');detailFilter('黑发');detailFilter('白发');
+const filterSearch=d.querySelector('#filterPopover input');
 filterSearch.value='马尾';filterSearch.dispatchEvent(new w.Event('input',{bubbles:true}));
 assert(detailsShown().includes('双马尾'));detailFilter('双马尾');
-assert.equal(currentFilters().hairstyle,'扎发披发');assert.equal(currentFilters().hairstyleDetail,'双马尾');
-click('#clearFilters');
+assert.equal(Object.keys(currentFilters()).length,7);
+assert.deepEqual(currentFilters().hairstyle,automatic(group('头发长度','长发'),group('基础发色','黑发','白发'),group('扎发披发','双马尾')));
+assert.equal(shownCards(),1,'Black OR white hair, AND long hair, AND twin tails');
+assert.match(d.querySelector('[data-filter-trigger="hairstyle"]').textContent,/已选\s*4/);
+for(const key of ['ArrowUp','ArrowDown']){
+ const arrow=new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});
+ d.querySelector('#filterPopover .filter-mode').dispatchEvent(arrow);
+ assert(!arrow.defaultPrevented,'Preserve native keyboard navigation on the match mode selector');
+}
+setMode('all');assert.equal(currentFilters().hairstyle.mode,'all');assert.equal(shownCards(),0);
+assert.match(d.querySelector('#filterPopover .filter-total').textContent,/\b0\s*项/);
+setMode('any');assert.equal(currentFilters().hairstyle.mode,'any');assert.equal(shownCards(),1);
+assert.match(d.querySelector('#activeFilters .filter-total').textContent,/\b1\s*项/);
+setMode('auto');doneFilter();assert(!d.querySelector('#filterPopover'));
+click('#activeFilters [data-remove-filter="黑发"]');assert.equal(shownCards(),0);
+assert(chips().includes('白发')&&chips().includes('双马尾')&&!chips().includes('黑发'));
+openList('hairstyle');setMode('any');assert.equal(shownCards(),1,'Long hair alone suffices in any mode');
+setMode('auto');assert.equal(shownCards(),0,'Automatic mode requires a matching hair color');doneFilter();
+click('#activeFilters [data-remove-filter="白发"]');assert.equal(shownCards(),1);
+openList('hairstyle');click('#filterPopover .filter-clear');assert(!currentFilters().hairstyle);
+assert.equal(Object.keys(currentFilters()).length,6);outside();
+openList('hairstyle');chooseFilter('基础发色');detailFilter('白发');assert.equal(shownCards(),0);
+detailFilter('白发');assert(!currentFilters().hairstyle);assert.equal(shownCards(),1);
+click('#clearFilters');assert.deepEqual(currentFilters(),{});assert.deepEqual(chips(),[]);
+w.taskChecks.state.roles=originalRoles;w.taskChecks.render();
 for(const [key,oldName,parent,name] of [
  ['makeup','日常妆','日常妆容','自然妆'],
  ['makeup','素颜感','日常妆容','裸妆'],
@@ -111,7 +159,7 @@ for(const [key,oldName,parent,name] of [
  search.value=oldName;search.dispatchEvent(new w.Event('input',{bubbles:true}));
  assert(!detailsShown().includes(oldName));assert(detailsShown().includes(name));
  detailFilter(name);
- assert.deepEqual(currentFilters(),{[key]:parent,[key+'Detail']:name});
+ assert.deepEqual(currentFilters(),{[key]:automatic(group(parent,name))});
  click('#clearFilters');
 }
 for(const query of ['儿童','民国','中世纪','']){
@@ -268,9 +316,15 @@ const pageFetch=w.fetch;let pagedRequests=[];w.fetch=async(path,opts={})=>{if(St
 openList('style');chooseFilter('写实摄影');const popupBeforeRefresh=d.querySelector('#filterPopover');
 await wait();await wait();
 assert.equal(d.querySelector('#filterPopover'),popupBeforeRefresh);assert(detailsShown().includes('超写实'));
+assert.match(d.querySelector('#filterPopover .filter-total').textContent,/\b77\s*项/);
 assert.equal(d.querySelector('[data-filter-trigger="style"]').getAttribute('aria-expanded'),'true');
-detailFilter('超写实');await wait();await wait();assert(!d.querySelector('#filterPopover'));
-assert.deepEqual(currentFilters(),{style:'写实摄影',styleDetail:'超写实'});
+detailFilter('超写实');await wait();await wait();
+assert.equal(d.querySelector('#filterPopover'),popupBeforeRefresh);
+assert.deepEqual(currentFilters(),{style:automatic(group('写实摄影','超写实'))});
+detailFilter('人像写真');await wait();await wait();
+assert.equal(d.querySelector('#filterPopover'),popupBeforeRefresh);
+assert.deepEqual(currentFilters().style,automatic(group('写实摄影','超写实','人像写真')));
+doneFilter();assert(!d.querySelector('#filterPopover'));
 click('#clearFilters');await wait();await wait();
 const pagedFetch=w.fetch;let delayedFilter;
 w.fetch=async(path,opts)=>{
@@ -278,7 +332,7 @@ w.fetch=async(path,opts)=>{
  await new Promise(resolve=>{delayedFilter=resolve});
  return {...reply,json:async()=>({...await reply.json(),roles:[]})};
 };
-openList('theme');chooseFilter('东方古风');await wait();click('#filterPopover .filter-clear');
+openList('theme');chooseFilter('东方古风');await wait();click('#filterPopover .filter-clear');outside();
 delayedFilter();await wait();await wait();assert(d.querySelector('[data-detail="server-page-1"]'));
 w.fetch=pageFetch;w.taskChecks.state.serverPagination=false;
 

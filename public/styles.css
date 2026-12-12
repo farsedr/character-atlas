@@ -64,7 +64,20 @@
 #filterPopover .filter-children button{padding:5px 9px;background:#ffffff08;border:1px solid #8898b140}
 #filterPopover button[aria-pressed=true]{color:#f0f5ff;background:#37445c}
 #filterPopover .filter-children button[aria-pressed=true]{color:#d7eaff;border-color:#9dbfe8;background:#314966}
-#filterPopover .filter-clear{flex-shrink:0;padding:6px 10px;color:#c5d5e9}
+#activeFilters:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+#app #activeFilters button{display:inline-flex;align-items:center;gap:7px;max-width:100%;min-height:30px;padding:4px 10px;border-radius:8px;background-color:#24354be6!important;color:#e1edff;overflow-wrap:anywhere;font-size:13px}
+#app #activeFilters button:is(:hover,:focus-visible){background-color:#344c6b!important;border-color:#bed9ff!important}
+#activeFilters button span{color:#bcd4f2;font-size:15px;line-height:1}
+.filter-total{font-size:12px;color:#d8e8ff;white-space:nowrap;font-variant-numeric:tabular-nums}
+#activeFilters .filter-total{margin-left:4px}
+.filter-footer,.filter-rules:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0}
+#filterPopover .filter-mode{flex:none;width:auto;min-width:0;padding:5px 7px;font-size:12px;border-radius:7px;background:#202f45;color:#edf3ff}
+.filter-rules span{font-size:12px;line-height:1.45;color:#c4d2e8;text-align:right}
+#filterPopover .filter-clear,#filterPopover .filter-done{padding:6px 10px;white-space:nowrap}
+#filterPopover .filter-clear{color:#c5d5e9}
+#filterPopover .filter-done{background:#314966;color:#eff6ff;border-color:#8fabca}
+#filterPopover .filter-options{scrollbar-gutter:stable}
+@media(max-height:440px){.filter-popover{gap:4px;padding:6px}.filter-search{min-height:28px;padding-block:4px}#filterPopover .filter-clear,#filterPopover .filter-done{padding-block:4px}}
 #filterPopover button:not([aria-pressed=true]):is(:hover,:focus-visible){background-color:#35435b}
 #filterPopover button:focus-visible{outline:1px solid #b0d2ff;outline-offset:-2px}
 /* Each button spans two tracks. Inset shorter rows by half a button and gap. */

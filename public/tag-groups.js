@@ -110,6 +110,65 @@ function galleryCriterion(taxonomy,key,value,labels){
  const names=parent?[...groupNames,...parent.values.flatMap(terms.spellings)]:terms.spellings(value);
  return {dim,group:parent?parent.name:null,groupNames,names};
 }
+// One clause per required feature. The terms within a clause are alternatives.
+// An explicit match mode only affects the current dimension.
+function galleryChoiceLimit(){return 80}
+function galleryChoiceCount(filter){
+ return filter?.groups.reduce((sum,g)=>sum+(g.details.length||1),0)||0;
+}
+function galleryFeature(dim,parent,name){
+ if(["style","theme","gender"].includes(dim))return dim;
+ if(dim==="mood")return name;
+ if(dim==="clothing"&&parent==="款式配饰"){
+  if(["长裙","短裙"].includes(name))return "裙长";
+  if(["长靴","短靴"].includes(name))return "靴长";
+  return name;
+ }
+ if(dim==="makeup"&&parent==="眼妆彩绘")return name;
+ if(dim==="makeup"&&parent==="底妆唇色")return name.endsWith("唇")?"唇色":name;
+ if(dim==="hairstyle"&&parent==="刘海分缝")return name.endsWith("分")?"分缝":"刘海";
+ return parent;
+}
+function galleryFilterClauses(taxonomy,filters,labels=[]){
+ if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)return null;
+ const maxGalleryChoices=galleryChoiceLimit(),clauses=[],valid=s=>typeof s==="string"&&s.length<=40&&!!s.trim();
+ let count=0;
+ for(const [dim,filter] of Object.entries(filters)){
+  // Old clients send the parent and its Detail key as separate strings.
+  if(typeof filter==="string"){
+   if(!filter)continue;
+   if(!valid(filter))return null;
+   const term=galleryCriterion(taxonomy,dim,filter,labels);
+   if(!term||++count>maxGalleryChoices)return null;
+   clauses.push([term]);
+   continue;
+  }
+  if(!filter||!Array.isArray(filter.groups)||!filter.groups.length||filter.groups.length>maxGalleryChoices||
+   !["auto","all","any"].includes(filter.mode)||!(dim==="gender"||nestedFilters.includes(dim)))return null;
+  const spec=taxonomy.find(d=>d.id===dim),terms=tagCatalog(spec),seen=new Set(),buckets=new Map();
+  const families=new Map(galleryGroups(spec,labels).map(g=>[g.name,new Set(g.values)]));
+  for(const item of filter.groups){
+   if(!item||!valid(item.parent)||!Array.isArray(item.details))return null;
+   const parent=terms.canonical(item.parent),details=item.details;
+   count+=details.length||1;
+   if(count>maxGalleryChoices||seen.has(parent))return null;
+   seen.add(parent);
+   if(dim==="gender"){
+    if(details.length)return null;
+   }else if(!families.has(parent))return null;
+   for(const raw of details.length?details:[parent]){
+    if(!valid(raw))return null;
+    const name=terms.canonical(raw);
+    if(details.length&&!families.get(parent).has(name))return null;
+    const key=filter.mode==="all"?Symbol():filter.mode==="any"?dim:galleryFeature(dim,parent,name);
+    if(!buckets.has(key))buckets.set(key,[]);
+    buckets.get(key).push(galleryCriterion(taxonomy,details.length?dim+"Detail":dim,name,labels));
+   }
+  }
+  clauses.push(...buckets.values());
+ }
+ return clauses;
+}
 // The text search already covers raw labels. Expand aliases and parent names by dimension.
 function galleryKeywords(taxonomy,query){
  const q=tagKey(query),criteria=[];

@@ -203,10 +203,13 @@ async function exercise() {
    }
    return counts;
   }
-  for(const win of [desktop,browser]){
+  async function checkCombinedFilters(win){
    const counts=await checkFilterLayout(win);
    const [dim,parent,detail]=win===desktop?['style','写实摄影','人像写真']:['hairstyle','头发长度','长发'];
-   const click=selector=>run(win,'document.querySelector('+JSON.stringify(selector)+').click()');
+   const click=async selector=>{
+    const found=await run(win,'(()=>{const el=document.querySelector('+JSON.stringify(selector)+');if(!el)return false;el.click();return true})()');
+    assert(found,"Missing filter control "+selector+" in "+counts.join("/"));
+   };
    await click('[data-filter-trigger="'+dim+'"]');
    await click('#filterPopover [data-value="'+parent+'"]');
    await delay(300);
@@ -226,16 +229,43 @@ async function exercise() {
     fs.writeFileSync(path.join(root,'test-output','filter-'+dim+'.png'),image.toPNG());
    }
    await click('#filterPopover [data-detail-value="'+detail+'"]');
+   const [otherParent,otherDetail]=dim==='style'?['半写实风','游戏原画']:['基础发色','黑发'];
+   await click('#filterPopover [data-value="'+otherParent+'"]');
+   await click('#filterPopover [data-detail-value="'+otherDetail+'"]');
+   const combined=await run(win,`(()=>{
+    const menu=document.querySelector('#filterPopover'),r=menu.getBoundingClientRect();
+    const selected=menu.querySelectorAll('[data-detail-value][aria-pressed="true"]');
+    const chips=document.querySelector('#activeFilters');
+    const done=menu.querySelector('.filter-done').getBoundingClientRect();
+    return {inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+     count:selected.length,chipCount:chips.querySelectorAll('[data-remove-filter]').length,
+     clipped:chips.scrollWidth>chips.clientWidth+1||menu.scrollWidth>menu.clientWidth+1,
+     footerVisible:done.height>0&&done.bottom<=r.bottom+1,
+     mode:menu.querySelector('.filter-mode').value};
+   })()`);
+   assert.deepEqual(combined,{inside:true,count:2,chipCount:2,clipped:false,footerVisible:true,mode:'auto'});
    await checkFilterLayout(win);
+   if(process.env.ATLAS_QA_FILTER_CAPTURE){
+    const image=await win.webContents.capturePage();
+    fs.writeFileSync(path.join(root,'test-output','combined-'+counts.join('-')+'.png'),image.toPNG());
+   }
+   await click('#filterPopover .filter-done');
    assert(await run(win,'!document.querySelector("#filterPopover")'));
+   await click('#activeFilters [data-remove-filter="'+otherDetail+'"]');
+   assert.deepEqual(await run(win,'[...document.querySelectorAll("#activeFilters [data-remove-filter]")].map(b=>b.dataset.removeFilter)'),[detail]);
    await click('[data-filter-trigger="'+dim+'"]');
    await click('#filterPopover .filter-clear');
-   console.log('PASS: centered, equal-size filter rows',counts);
+   assert(await run(win,'!document.querySelector("#activeFilters [data-remove-filter]")'));
+   if(await run(win,'!!document.querySelector("#filterPopover")'))await click('#filterPopover .filter-done');
+   console.log('PASS: centered, equal-size filter rows and removable combined selections',counts);
   }
+  for(const win of [desktop,browser])await checkCombinedFilters(win);
   const browserSize=browser.getContentSize();
   browser.setContentSize(420,browserSize[1]);
   await until(()=>run(browser,'innerWidth<=760'),'narrow filter viewport',5000);
-  console.log('PASS: centered, equal-size narrow filter rows',await checkFilterLayout(browser));
+  // Wait for resize handlers, which close an existing popup, before opening a new one.
+  await run(browser,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+  await checkCombinedFilters(browser);
   browser.setContentSize(...browserSize);
   await until(()=>run(browser,'innerWidth>760'),'restored browser viewport',5000);
   const [a,b]=await Promise.all([desktopSession,browserSession].map(s=>s.cookies.get({url:cloud,name:'__Host-atlas'})));

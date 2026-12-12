@@ -178,7 +178,7 @@ async function refresh(silent=false,{background=false}={}){
  const recycled=new Set(state.recycle.map(r=>r.identity));for(const id of state.recycleSelected)if(!recycled.has(id))state.recycleSelected.delete(id);
  updateSyncLabel("success");
  if(previousPath!==path||before!==libraryPaintState())render();if(r.migrationPending){libraryExtrasUpdated=0;setTimeout(()=>refresh(true),1000)}if(!silent)toast(r.migrationPending?"正在同步现有素材，请稍候…":"已同步云端数据");
- }catch(e){if(e.name!=="AbortError"&&request===libraryRequest){updateSyncLabel("error");if(!background)toast(e.message);return false}}finally{if(request===libraryRequest)loadingLibraryURL=""}
+ }catch(e){if(e.name!=="AbortError"&&request===libraryRequest){updateSyncLabel("error");if(!background){if(state.view==="library"&&path===libraryURL()&&loadedLibraryURL!==path)updateFilterTotal("筛选失败");toast(e.message)}return false}}finally{if(request===libraryRequest)loadingLibraryURL=""}
 }
 refresh.supportsBackground = true;
 function roleProjects(r){return r.projectNames||[r.projectName||"未分组"]}
@@ -195,14 +195,27 @@ function styleTerms(family){
 const galleryFilters=galleryDimensions(ATLAS.taxonomy);
 const filterTrigger=dim=>document.querySelector('[data-filter-trigger="'+dim+'"]');
 function syncFilterTriggers(){
+ const chips=[];
  for(const {id,name} of galleryFilters){
-  const trigger=filterTrigger(id),parent=state.filters[id],child=state.filters[id+"Detail"];
-  const active=child||parent;
-  trigger.firstElementChild.textContent=active?name+" · "+active:name;
-  trigger.title=[name,parent,child].filter(Boolean).join(" › ");
+  const trigger=filterTrigger(id),filter=state.filters[id],count=galleryChoiceCount(filter);
+  const chosen=[];
+  for(const {parent,details} of filter?.groups||[]){
+   for(const label of details.length?details:[parent]){
+    chosen.push(label);
+    chips.push('<button type="button" data-dim="'+id+'" data-parent="'+esc(parent)+'" data-remove-filter="'+esc(label)+'" aria-label="移除'+esc(name+' · '+label)+'">'+esc(label)+' <span aria-hidden="true">×</span></button>');
+   }
+  }
+  trigger.firstElementChild.textContent=count?name+" · 已选 "+count:name;
+  trigger.title=chosen.length?name+" · "+chosen.join("、"):name;
   trigger.setAttribute("aria-label",trigger.title);
-  trigger.classList.toggle("is-active",!!parent);
+  trigger.classList.toggle("is-active",!!count);
  }
+ const row=$("#activeFilters");
+ row.hidden=!chips.length;
+ row.innerHTML=chips.join("")+'<span class="filter-total" role="status"></span>';
+}
+function updateFilterTotal(message){
+ for(const el of document.querySelectorAll(".filter-total"))el.textContent=message;
 }
 function renderFilters(){
  if(state.view!=="library")closeFilterPopover();
@@ -224,18 +237,41 @@ function closeFilterPopover(focus=false){
  trigger?.removeAttribute("aria-controls");
  if(focus)trigger?.focus({preventScroll:true});
 }
-function selectFilter(dim,parent,child="",keepOpen=false){
- if(parent)state.filters[dim]=parent;
+function setGalleryFilter(dim,groups,mode="auto"){
+ const next={groups,mode};
+ const maxGalleryChoices=galleryChoiceLimit(),count=galleryChoiceCount(next);
+ if(count+Object.entries(state.filters).reduce((n,[key,f])=>n+(key===dim?0:galleryChoiceCount(f)),0)>maxGalleryChoices){
+  toast("最多同时选择 "+maxGalleryChoices+" 项");return;
+ }
+ if(count)state.filters[dim]=next;
  else delete state.filters[dim];
- if(parent&&child)state.filters[dim+"Detail"]=child;
- else delete state.filters[dim+"Detail"];
  state.page=1;
- if(!keepOpen)closeFilterPopover(true);
  syncFilterTriggers();
  render();
 }
+function toggleGalleryFilter(dim,parent,detail){
+ const filter=state.filters[dim],groups=[...(filter?.groups||[])];
+ const index=groups.findIndex(g=>g.parent===parent),current=groups[index]?.details||[];
+ if(detail===undefined&&index!==-1)groups.splice(index,1);
+ else{
+  const remove=current.includes(detail);
+  const details=!detail?[]:remove?current.filter(t=>t!==detail):[...current,detail];
+  if(remove&&!details.length)groups.splice(index,1);
+  else if(index===-1)groups.push({parent,details});
+  else groups[index]={parent,details};
+ }
+ setGalleryFilter(dim,groups,filter?.mode);
+}
+$("#activeFilters").onclick=e=>{
+ const button=e.target.closest("[data-remove-filter]");
+ if(!button)return;
+ closeFilterPopover();
+ const {dim,parent,removeFilter}=button.dataset;
+ toggleGalleryFilter(dim,parent,parent===removeFilter?undefined:removeFilter);
+ filterTrigger(dim).focus({preventScroll:true});
+};
 function openFilterPopover(trigger){
- const dim=trigger.dataset.filterTrigger,detailKey=dim+"Detail";
+ const dim=trigger.dataset.filterTrigger;
  if($("#filterPopover")?.dataset.dimension===dim){closeFilterPopover(true);return}
  closeFilterPopover();
  const spec=galleryFilters.find(d=>d.id===dim),nested=dim!=="gender";
@@ -245,61 +281,88 @@ function openFilterPopover(trigger){
  popup.id="filterPopover";popup.className="filter-popover";popup.dataset.dimension=dim;
  popup.setAttribute("role","dialog");popup.setAttribute("aria-label",spec.name+"筛选");
  popup.innerHTML=(searchable?'<input class="filter-search" aria-label="搜索'+esc(spec.name)+'" placeholder="搜索'+esc(spec.name)+'">':'')+
-  '<div class="filter-options"></div><button type="button" class="filter-clear">不限'+esc(spec.name)+'</button>';
+  '<div class="filter-options"></div>'+
+  '<div class="filter-rules" hidden><select class="filter-mode" aria-label="'+esc(spec.name)+'匹配方式"><option value="auto">自动匹配</option><option value="all">全部满足</option><option value="any">满足任一</option></select><span></span></div>'+
+  '<div class="filter-footer"><button type="button" class="filter-clear">清空选择</button><span class="filter-total" role="status"></span><button type="button" class="filter-done">完成</button></div>';
  document.body.append(popup);
  trigger.setAttribute("aria-expanded","true");trigger.setAttribute("aria-controls",popup.id);
- const search=popup.querySelector("input"),list=popup.querySelector(".filter-options");
- const rect=trigger.getBoundingClientRect(),width=Math.min(Math.max(rect.width,nested?306:194),window.innerWidth-24);
- const below=window.innerHeight-rect.bottom-12,above=rect.top-12,limit=460;
+ const search=popup.querySelector("input"),list=popup.querySelector(".filter-options"),mode=popup.querySelector(".filter-mode");
+ popup.querySelector(".filter-total").textContent=$("#activeFilters .filter-total").textContent;
+ const rect=trigger.getBoundingClientRect();
+ const {clientWidth,clientHeight}=document.documentElement;
+ const viewportWidth=clientWidth||window.innerWidth,viewportHeight=clientHeight||window.innerHeight;
+ const width=Math.min(Math.max(rect.width,nested?306:258),viewportWidth-24);
+ const below=viewportHeight-rect.bottom-12,above=rect.top-12,limit=Math.min(460,viewportHeight-24);
  popup.style.width=width+"px";
- popup.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12))+"px";
- popup.style.maxHeight=Math.max(100,Math.min(limit,Math.max(below,above)))+"px";
- if(below>=Math.min(limit,above))popup.style.top=rect.bottom+6+"px";
- else popup.style.bottom=window.innerHeight-rect.top+6+"px";
- function draw(){
-  const query=tagKey(search?.value||"");
-  const parent=state.filters[dim],detail=state.filters[detailKey]||"";
+ popup.style.left=Math.max(12,Math.min(rect.left,viewportWidth-width-12))+"px";
+ // Keep the footer usable on small screens, even for a partly visible trigger.
+ if(Math.max(below,above)<240){
+  popup.style.top="12px";
+  popup.style.maxHeight=limit+"px";
+ }else{
+  popup.style.maxHeight=Math.min(limit,Math.max(below,above))+"px";
+  if(below>=Math.min(limit,above))popup.style.top=Math.max(6,rect.bottom+6)+"px";
+  else popup.style.bottom=Math.max(6,viewportHeight-rect.top+6)+"px";
+ }
+ function showRule(){
+  const filter=state.filters[dim],count=galleryChoiceCount(filter);
+  mode.parentElement.hidden=count<2;
+  mode.value=filter?.mode||"auto";
+  if(count<2)return;
+  const clauses=galleryFilterClauses(ATLAS.taxonomy,{[dim]:filter},state.labels);
+  mode.nextElementSibling.textContent=!clauses?"":clauses.length===1?"选中任一项即可":clauses.length===count?"需同时满足各项":"同类任选，组间同时满足";
+ }
+ function draw(parent,detail){
+  const query=tagKey(search?.value||""),selectedGroups=state.filters[dim]?.groups||[];
+  const top=list.scrollTop;
   list.innerHTML=groups.map(({name,values})=>{
    const hit=termsIndex.contains(name,query);
    const terms=hit?values:values.filter(n=>termsIndex.contains(n,query));
    if(!hit&&!terms.length)return "";
-   const selected=parent===name,expanded=nested&&(selected||!!query);
+   const group=selectedGroups.find(g=>g.parent===name),expanded=nested&&(!!group||!!query||(parent===name&&detail!==undefined));
    const disclosure=nested?' aria-expanded="'+expanded+'"':"";
-   const header='<button type="button" class="filter-parent" aria-pressed="'+selected+'"'+disclosure+' data-value="'+esc(name)+'">'+esc(name)+'</button>';
+   const header='<button type="button" class="filter-parent" aria-pressed="'+!!group+'"'+disclosure+' data-value="'+esc(name)+'">'+esc(name)+'</button>';
    if(!expanded)return header;
-   const chips=["",...terms].map(term=>'<button type="button" data-detail-value="'+esc(term)+'" aria-pressed="'+(selected&&detail===term)+'">'+esc(term||"不限细分")+'</button>').join("");
+   const chips=["",...terms].map(term=>'<button type="button" data-detail-value="'+esc(term)+'" aria-pressed="'+(!!group&&(term?group.details.includes(term):!group.details.length))+'">'+esc(term||"不限细分")+'</button>').join("");
    return header+'<div class="filter-children" role="group" aria-label="'+esc(name)+'细分" data-parent="'+esc(name)+'">'+chips+'</div>';
   }).join("")||'<p class="filter-empty">没有匹配的标签</p>';
-  list.scrollTop=0;
-  if(query||document.activeElement===search)return;
-  const current=list.querySelector('.filter-parent[aria-pressed="true"]');
-  if(current&&nested){
+  showRule();
+  popup.toggleAttribute("data-near-bottom",popup.getBoundingClientRect().bottom>viewportHeight-90);
+  list.scrollTop=parent?top:0;
+  if(document.activeElement===search)return;
+  const current=parent?[...list.querySelectorAll(".filter-parent")].find(b=>b.dataset.value===parent):list.querySelector('.filter-parent[aria-pressed="true"]');
+  let focus=current||list.querySelector("button");
+  if(current?.getAttribute("aria-expanded")==="true"){
    const children=current.nextElementSibling;
-   const offset=current.getBoundingClientRect().top-list.getBoundingClientRect().top;
-   list.scrollTop=Math.min(offset,Math.max(0,offset+current.offsetHeight+children.offsetHeight-list.clientHeight));
+   if(detail!==undefined)focus=[...children.children].find(b=>b.dataset.detailValue===detail)||current;
+   else{
+    const offset=current.getBoundingClientRect().top-list.getBoundingClientRect().top;
+    list.scrollTop+=Math.min(offset,Math.max(0,offset+current.offsetHeight+children.offsetHeight-list.clientHeight));
+   }
   }
-  (current||list.querySelector("button"))?.focus({preventScroll:true});
+  focus?.focus({preventScroll:true});
+  if(focus){
+   const box=focus.getBoundingClientRect(),bounds=list.getBoundingClientRect();
+   if(box.top<bounds.top)list.scrollTop+=box.top-bounds.top;
+   else if(box.bottom>bounds.bottom)list.scrollTop+=box.bottom-bounds.bottom;
+  }
  }
- if(search)search.oninput=draw;
- popup.querySelector(".filter-clear").onclick=()=>selectFilter(dim,"");
+ if(search)search.oninput=()=>draw();
+ popup.querySelector(".filter-clear").onclick=()=>{setGalleryFilter(dim,[]);if(search)search.value="";draw()};
+ popup.querySelector(".filter-done").onclick=()=>closeFilterPopover(true);
+ mode.onchange=()=>{setGalleryFilter(dim,state.filters[dim].groups,mode.value);showRule()};
  list.onclick=e=>{
   const button=e.target.closest("button");
   if(!button)return;
-  if(button.hasAttribute("data-detail-value")){
-   const parent=button.parentElement.dataset.parent,term=button.dataset.detailValue;
-   selectFilter(dim,parent,parent===state.filters[dim]&&term===state.filters[detailKey]?"":term);
-   return;
-  }
-  const value=button.dataset.value;
-  if(!nested){selectFilter(dim,value===state.filters[dim]?"":value);return}
-  if(value===state.filters[dim]&&!state.filters[detailKey]&&!search?.value){closeFilterPopover(true);return}
-  if(search)search.value="";
-  selectFilter(dim,value,"",true);
-  draw();
+  const parent=button.dataset.value??button.parentElement.dataset.parent,detail=button.dataset.detailValue;
+  toggleGalleryFilter(dim,parent,detail);
+  if(search&&detail===undefined)search.value="";
+  draw(parent,detail);
  };
  popup.onkeydown=e=>{
   if(e.key==="Escape"){e.preventDefault();closeFilterPopover(true)}
   else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+   if(e.target===mode)return;
    e.preventDefault();
    const buttons=[...popup.querySelectorAll("button")],index=buttons.indexOf(document.activeElement);
    const next=e.key==="ArrowDown"?index+1:index<=0?buttons.length-1:index-1;
@@ -314,13 +377,14 @@ document.addEventListener("pointerdown",e=>{document.querySelectorAll(".project-
 function filtered(){
  if(state.serverPagination)return state.roles;
  const q=$("#search").value.trim().toLowerCase(),p=$("#projectFilter").value;
- const criteria=Object.entries(state.filters).map(([key,value])=>galleryCriterion(ATLAS.taxonomy,key,value,state.labels));
+ const criteria=galleryFilterClauses(ATLAS.taxonomy,state.filters,state.labels);
+ if(!criteria)return [];
  const keywords=galleryKeywords(ATLAS.taxonomy,q);
  function matches(tags,{dim,names,groupNames}){
   return tags.some(t=>t.dimension===dim&&(names.includes(t.name)||
    groupNames.includes(t.groupName||t.group_name)&&!tagCatalog(ATLAS.taxonomy.find(d=>d.id===dim)).family(t.name)));
  }
- let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&criteria.every(criterion=>matches(r.tags,criterion))&&(!q||keywords.some(criterion=>matches(r.tags,criterion))||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
+ let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&criteria.every(group=>group.some(criterion=>matches(r.tags,criterion)))&&(!q||keywords.some(criterion=>matches(r.tags,criterion))||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
  const sort=$("#sort").value;list.sort((a,b)=>sort==="id"?a.id.localeCompare(b.id):sort==="name"?a.name.localeCompare(b.name,"zh-CN"):b.createdAt.localeCompare(a.createdAt));return list;
 }
 function gcd(a,b){return b?gcd(b,a%b):a}
@@ -364,11 +428,12 @@ function showChildMatches(parent){
  more.onclick=load;load();
 }
 function render(){
- if(state.serverPagination&&loadedLibraryURL!==libraryURL()){if(loadingLibraryURL!==libraryURL())refresh(true);return}
+ if(state.serverPagination&&loadedLibraryURL!==libraryURL()){updateFilterTotal("筛选中…");if(loadingLibraryURL!==libraryURL())refresh(true);return}
  renderFilters();$(".header-actions").hidden=state.view==="recycle";
  $("#viewTitle").textContent="灵感总览";$("#viewSubtitle").textContent="THE INSPIRATION ATLAS";$("#viewDescription").textContent="把片刻灵感，收藏成自己的图鉴。";
  const titles={library:["灵感总览","THE INSPIRATION ATLAS"],taxonomy:["标签库","CLASSIFY YOUR INSPIRATION"],projects:["灵感集","ORGANIZE YOUR COLLECTION"],recycle:["回收站","RESTORE YOUR ASSETS"]};$("#viewTitle").textContent=titles[state.view][0];$("#viewSubtitle").textContent=titles[state.view][1];$("#libraryTools").hidden=state.view!=="library";document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===state.view));if(state.view!=="library"){$("#viewDescription").textContent=state.view==="taxonomy"?"父类别固定，在输入或选择子标签中扩展词库。":state.view==="recycle"?"恢复素材，原文件保持完整。":"按灵感集整理你的素材。";renderAuxiliary();return}
  const list=filtered(),pageSize=galleryPageSize(),max=state.serverPagination?state.pagination.pages:Math.max(1,Math.ceil(list.length/pageSize));state.page=Math.min(state.page,max);
+ updateFilterTotal("匹配 "+(state.serverPagination?state.pagination.total:list.length)+" 项");
  $("#content").innerHTML=list.length?'<div class="results-bar"><span>发现灵感</span><button id="clearFilters" class="text-button">重置筛选</button></div><div class="grid">'+(state.serverPagination?list:list.slice((state.page-1)*pageSize,state.page*pageSize)).map(r=>card(r)).join("")+'</div><nav class="gallery-pagination" aria-label="素材分页"><span class="muted">共 '+(state.serverPagination?state.pagination.total:list.length)+' 项 · '+state.page+' / '+max+'</span><button data-page="-1" '+(state.page===1?"disabled":"")+'>上一页</button><button data-page="1" '+(state.page===max?"disabled":"")+'>下一页</button><form class="page-jump" id="pageJumpForm"><label for="pageJumpInput">页码</label><input id="pageJumpInput" type="number" inputmode="numeric" min="1" max="'+max+'" step="1" value="'+state.page+'" aria-label="跳转页码" required><button type="submit">跳转</button></form></nav>':'<div class="empty">尚未发现匹配的灵感。上传图片或文件夹，开始收藏你的图鉴。<p><button id="clearFilters">重置筛选</button></p></div>';selection();
  $("#clearFilters").onclick=()=>{closeFilterPopover();state.filters={};syncFilterTriggers();$("#search").value="";$("#projectFilter").value="";state.page=1;render()};
 }

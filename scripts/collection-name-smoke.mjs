@@ -120,6 +120,69 @@ assert(child.tags.some(t=>t.name==='仙侠服饰'&&t.groupName==='幻想服装')
 await verifyAliases();
 await updateStyle([tag.name]);
 const sibling=await upload('独立子图二',main);
+// Explicit fixtures distinguish same-image intersections from hits split across a collection.
+{
+ const before=sql.prepare('SELECT id,body FROM atlas_assets').all();
+ const group=(parent,...details)=>({parent,details}),auto=(...groups)=>({mode:'auto',groups});
+ const seed=(r,dimensions)=>{
+  const tags=Object.entries(dimensions).flatMap(([dimension,names])=>names.map(name=>({dimension,name})));
+  assert.equal(sql.prepare("UPDATE atlas_assets SET body=json_set(body,'$.tags',json(?)) WHERE id=?").run(JSON.stringify(tags),r.identity).changes,1);
+ };
+ seed(main,{style:['半写实风'],hairstyle:['棕发','长发']});
+ seed(second,{hairstyle:['黑发','双马尾','短发']});
+ seed(child,{style:['写实摄影','超写实'],theme:['仙侠'],gender:['女性'],hairstyle:['黑发','双马尾','长发'],
+  clothing:['汉服','长裙','发饰'],mood:['清冷','安静','神秘'],makeup:['中式古风妆','红唇','眼线突出']});
+ seed(sibling,{hairstyle:['白发','双马尾','长发'],mood:['清冷']});
+ const colors=group('基础发色','黑发','白发'),tail=group('扎发披发','双马尾'),long=group('头发长度','长发');
+ const hair=auto(colors,tail,long),filter={hairstyle:hair};
+ const found=await ok(searchUrl('',filter));
+ assert.equal(found.pagination.total,1);
+ assert.equal(found.roles[0].identity,main.identity);
+ assert.equal(found.roles[0].matchedCount,2);
+ const ids=[child.identity,sibling.identity].sort();
+ assert.equal(found.roles[0].matchedChild,ids[0]);
+ const matchesFor=async (q,extra={})=>(await ok(searchUrl(q,filter,{matchParent:main.identity,project:'测试集',...extra}))).items.map(r=>r.id);
+ assert.deepEqual(await matchesFor(''),ids);
+ assert.deepEqual(await matchesFor('',{after:ids[0]}),[ids[1]]);
+ assert.deepEqual(await matchesFor('独立子图二'),[sibling.identity]);
+ assert.deepEqual(await matchesFor('主图'),[]);
+ assert.equal((await ok(searchUrl('',filter),undefined,'GET',otherCookie)).pagination.total,0);
+ const total=async filters=>(await ok(searchUrl('',filters))).pagination.total;
+ assert.equal(await total({hairstyle:{...hair,mode:'all'}}),0);
+ assert.equal(await total({hairstyle:{...hair,mode:'any'}}),2);
+ assert.equal(await total({hairstyle:auto(group('基础发色','棕发'),tail)}),0);
+ assert.equal(await total({hairstyle:auto(group('基础发色','白发'),group('头发长度','短发'))}),0);
+ const page=await ok(searchUrl('',{hairstyle:auto(colors,tail)},{size:1,page:2}));
+ assert.equal(page.pagination.total,2);assert.deepEqual(page.roles.map(r=>r.identity),[second.identity]);
+
+ const seven={
+  style:auto(group('写实摄影','超写实'),group('艺术绘画')),theme:auto(group('东方古风'),group('科幻未来')),
+  gender:auto(group('女性'),group('男性')),hairstyle:hair,
+  clothing:auto(group('传统服饰','汉服'),group('款式配饰','长裙','发饰')),
+  mood:auto(group('清冷沉静','清冷','安静'),group('神秘暗黑','神秘')),
+  makeup:auto(group('古典舞台','中式古风妆'),group('底妆唇色','红唇'),group('眼妆彩绘','眼线突出'))
+ };
+ const full=await ok(searchUrl('超写实',seven));
+ assert.equal(full.pagination.total,1);assert.equal(full.roles[0].matchedCount,1);
+ assert.equal(full.roles[0].matchedChild,child.identity);
+ assert.equal(await total({...seven,hairstyle:auto(group('基础发色','白发'))}),0);
+ assert.equal(await total({...seven,mood:auto(group('清冷沉静','清冷','沉稳'))}),0);
+ assert.equal(await total({...seven,clothing:auto(group('款式配饰','长裙','项链'))}),0);
+ assert.equal(await total({...seven,style:auto(group('半写实风'))}),0);
+ // A legacy image may have only the custom term, with its parent in the owner's registry.
+ const custom='旧词库肖像';
+ sql.prepare("INSERT INTO atlas_labels (key,dimension,name,source,created_at,owner_id,group_name) VALUES (?,?,?,?,?,?,?)")
+  .run('fixture-style','style',custom,'manual',new Date().toISOString(),user.id,'写实摄影');
+ seed(child,{style:[custom],hairstyle:['黑发']});
+ for(const parent of [group('写实摄影'),group('写实摄影',custom)]){
+  const filters={style:auto(parent,group('艺术绘画')),hairstyle:auto(colors)};
+  assert.equal((await ok(searchUrl('',filters))).roles[0].matchedChild,child.identity);
+ }
+ for(const invalid of [{...hair,mode:'bad'},auto(group('基础发色','长发')),auto(group('未知分组')),{mode:'any',groups:[]},auto({parent:'头发长度',details:'长发'})]){
+  assert.equal((await call(searchUrl('',{hairstyle:invalid}))).status,400);
+ }
+ for(const row of before)sql.prepare('UPDATE atlas_assets SET body=? WHERE id=?').run(row.body,row.id);
+}
 const matches=await ok(searchUrl('独立子图',{}, {matchParent:main.identity}));
 assert.deepEqual(matches.items.map(i=>i.id).sort(),[sibling.identity,child.identity].sort());
 assert.equal((await ok(searchUrl('独立子图'))).roles[0].matchedCount,2);
@@ -135,4 +198,4 @@ const copied=(await ok('/api/assets/copy-to-collection',{mainIdentity:main.ident
 const oldNumber=main.id,oldMainIdentity=main.identity;const promoted=await ok('/api/assets/promote',{mainIdentity:main.identity,mainRevision:main.revision,...ref(ai),deletePrevious:false});assert.equal(promoted.role.name,'月下倩影');assert.equal(promoted.role.id,oldNumber);assert.equal((await detail({identity:oldMainIdentity})).name,'主图改名');assert.equal((await detail(child)).name,'独立子图');
 const now=promoted.role;const replace=await ok('/api/assets/promote',{mainIdentity:now.identity,mainRevision:now.revision,...ref(await detail(child)),deletePrevious:true});assert.equal(replace.role.name,'独立子图');assert.equal(replace.role.id,oldNumber);assert.equal((await detail(second)).name,'第二张');
 const download=await call(replace.role.downloadUrl);assert(decodeURIComponent(download.headers.get('content-disposition')).includes('独立子图.png'));
-sql.close();console.log('PASS: independent child upload/edit/name lock/AI name; parent rename isolation; copy preserves name; promotion and deletion replacement preserve individual names and display number.');
+sql.close();console.log('PASS: same-image combination filters, aliases, modes and collection pagination; independent child upload/edit/name lock/AI name; parent rename isolation; copy preserves name; promotion and deletion replacement preserve individual names and display number.');
