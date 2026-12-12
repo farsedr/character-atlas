@@ -176,23 +176,35 @@ async function exercise() {
   const browser=new BrowserWindow({show:true,width:900,height:700,webPreferences:{session:browserSession,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
   await browser.loadURL(cloud+'/');
   await Promise.all([login(desktop,same),login(browser,same)]);
-  for(const win of [desktop,browser]){
+  async function checkFilterLayout(win){
    const layout=await run(win,`(()=>{
     const filters=document.querySelector('#filters'),rows=new Map();
+    const bounds=filters.getBoundingClientRect();
     for(const button of filters.querySelectorAll('.filter-trigger')){
-     const {top,left,right,width}=button.getBoundingClientRect();
+     const {top,left,right,width,height}=button.getBoundingClientRect();
      const row=rows.get(top)||[];
-     row.push({left,right,width});
+     row.push({left,right,width,height});
      rows.set(top,row);
     }
-    return {width:innerWidth,rows:[...rows.values()],overflow:filters.scrollWidth>filters.clientWidth+1};
+    return {width:innerWidth,center:(bounds.left+bounds.right)/2,rows:[...rows.values()],overflow:filters.scrollWidth>filters.clientWidth+1};
    })()`);
-   assert.deepEqual(layout.rows.map(row=>row.length),layout.width>1280?[7]:layout.width>760?[3,4]:[2,2,3]);
+   const counts=layout.rows.map(row=>row.length);
+   assert.deepEqual(counts,layout.width>1280?[7]:layout.width>760?[3,4]:[2,2,3]);
    assert(!layout.overflow);
-   for(const row of layout.rows){
-    assert(row.every((button,i)=>button.width>0&&(!i||button.left>=row[i-1].right)));
-    assert(Math.abs(row[0].left-layout.rows[0][0].left)<1&&Math.abs(row.at(-1).right-layout.rows[0].at(-1).right)<1);
+   for(const dimension of ['width','height']){
+    const values=layout.rows.flat().map(button=>button[dimension]);
+    assert(Math.min(...values)>0&&Math.max(...values)-Math.min(...values)<=1,
+     'Filter '+dimension+' mismatch at '+layout.width+'px: '+values.join(', '));
    }
+   for(const row of layout.rows){
+    assert(row.every((button,i)=>!i||button.left>=row[i-1].right));
+    const midpoint=(row[0].left+row.at(-1).right)/2;
+    assert(Math.abs(midpoint-layout.center)<=1,'Off-center filter row at '+layout.width+'px');
+   }
+   return counts;
+  }
+  for(const win of [desktop,browser]){
+   const counts=await checkFilterLayout(win);
    const [dim,parent,detail]=win===desktop?['style','写实摄影','人像写真']:['hairstyle','头发长度','长发'];
    const click=selector=>run(win,'document.querySelector('+JSON.stringify(selector)+').click()');
    await click('[data-filter-trigger="'+dim+'"]');
@@ -214,11 +226,18 @@ async function exercise() {
     fs.writeFileSync(path.join(root,'test-output','filter-'+dim+'.png'),image.toPNG());
    }
    await click('#filterPopover [data-detail-value="'+detail+'"]');
+   await checkFilterLayout(win);
    assert(await run(win,'!document.querySelector("#filterPopover")'));
    await click('[data-filter-trigger="'+dim+'"]');
    await click('#filterPopover .filter-clear');
-   console.log('PASS: aligned filter rows',layout.rows.map(row=>row.length));
+   console.log('PASS: centered, equal-size filter rows',counts);
   }
+  const browserSize=browser.getContentSize();
+  browser.setContentSize(420,browserSize[1]);
+  await until(()=>run(browser,'innerWidth<=760'),'narrow filter viewport',5000);
+  console.log('PASS: centered, equal-size narrow filter rows',await checkFilterLayout(browser));
+  browser.setContentSize(...browserSize);
+  await until(()=>run(browser,'innerWidth>760'),'restored browser viewport',5000);
   const [a,b]=await Promise.all([desktopSession,browserSession].map(s=>s.cookies.get({url:cloud,name:'__Host-atlas'})));
   assert(a[0]?.value&&b[0]?.value&&a[0].value!==b[0].value,'independent sessions required');
   const vis=await Promise.all([desktop,browser].map(w=>run(w,'document.visibilityState')));

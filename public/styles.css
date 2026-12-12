@@ -48,7 +48,8 @@
 
 #filters{grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;padding:12px;margin-bottom:12px}
 #filters .filter-trigger{display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;min-width:0;height:40px;padding:8px 10px;font-size:13px;text-align:left}
-.filter-trigger>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filter-trigger>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filter-trigger>span:last-child{flex:none}
 #filters .filter-trigger:is(.is-active,[aria-expanded=true]){background-color:#344159e6!important;border-color:#a9c6eb98!important;color:#eff6ff}
 #filters .filter-trigger[aria-expanded=true]>span:last-child{transform:rotate(180deg)}
 .filter-popover{position:fixed;z-index:1000;display:flex;flex-direction:column;gap:8px;padding:8px;background:#1b2534;border:1px solid #526078;border-radius:12px;box-shadow:0 14px 40px #0008;overflow:hidden}
@@ -66,15 +67,15 @@
 #filterPopover .filter-clear{flex-shrink:0;padding:6px 10px;color:#c5d5e9}
 #filterPopover button:not([aria-pressed=true]):is(:hover,:focus-visible){background-color:#35435b}
 #filterPopover button:focus-visible{outline:1px solid #b0d2ff;outline-offset:-2px}
+/* Each button spans two tracks. Inset shorter rows by half a button and gap. */
 @media(max-width:1280px){
- #filters{grid-template-columns:repeat(12,minmax(0,1fr))}
- #filters .filter-trigger{grid-column:span 3}
- #filters .filter-trigger:nth-child(-n+3){grid-column:span 4}
+ #filters{grid-template-columns:repeat(8,minmax(0,1fr))}
+ #filters .filter-trigger{grid-column:span 2}
+ #filters .filter-trigger:first-child{grid-column:2/span 2}
 }
 @media(max-width:760px){
  #filters{grid-template-columns:repeat(6,minmax(0,1fr))}
- #filters .filter-trigger:nth-child(-n+4){grid-column:span 3}
- #filters .filter-trigger:nth-child(n+5){grid-column:span 2}
+ #filters .filter-trigger:nth-child(3){grid-column:2/span 2}
 }
 @media(max-width:500px){#filters{gap:6px;padding:8px}#filters .filter-trigger{font-size:11px;padding:7px;height:36px}}
 
