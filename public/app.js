@@ -23,7 +23,7 @@ async function api(path,options={}){
  options.signal?.throwIfAborted();
  if(signedIn)session.signal.throwIfAborted();
  if(!r.ok){if(r.status===401&&session===uploadSession&&!path.startsWith("/api/auth/"))showAuth();throw Object.assign(new Error(b.error||"操作失败"),{status:r.status,code:b.code,duplicate:b.duplicate})}
- if(options.method&&options.method!=="GET"&&path!=="/api/upload-state"&&!path.startsWith("/api/storage/baidu")){libraryExtrasUpdated=0;libraryMutation++}return b;
+ if(options.method&&options.method!=="GET"&&path!=="/api/upload-state"&&path!=="/api/assets/purge-preview"&&!path.startsWith("/api/storage/baidu")){libraryExtrasUpdated=0;libraryMutation++}return b;
 }
 const post=(path,b,signal)=>api(path,{method:"POST",body:JSON.stringify(b),signal});
 
@@ -91,7 +91,24 @@ function toast(s){const message=$("#toast");message.textContent=s;message.style.
 let detailRequest=0,detailAbort=null;
 function cancelDetailRequest(){detailRequest++;detailAbort?.abort();detailAbort=null}
 function modal(title,body){closeImageViewer?.();cancelDetailRequest();$("#modal").dataset.kind="";$("#modalContent").innerHTML='<div class="dialog-head"><h2>'+esc(title)+'</h2><button id="closeModal" aria-label="关闭">×</button></div><div class="dialog-body">'+body+'</div>';$("#closeModal").onclick=()=>$("#modal").close();if(!$("#modal").open)$("#modal").showModal()}
-function showAuth(){clearSessionView();stopUploadSession();cancelDetailRequest();libraryRequest++;libraryAbort?.abort();libraryExtrasUpdated=0;loadedLibraryURL="";loadingLibraryURL="";codexLocal.token="";codexLocal.connected=false;codexLocal.models=[];codexLocal.providers={};closeFilterPopover();state.user=null;state.roles=[];state.collections=[];state.drafts=[];state.labels=[];state.projects=[];state.recycle=[];state.selected.clear();state.recycleSelected.clear();state.collectionPage=null;state.detailRelatives=[];state.draftCursor=null;$("#app").hidden=true;authMode("login");$("#authScreen").hidden=false;$("#modal").close();$("#userName").textContent="";$("#content").innerHTML=""}
+function resetWorkspace(){
+ closeFilterPopover();libraryRequest++;libraryAbort?.abort();libraryExtrasUpdated=0;loadedLibraryURL=loadingLibraryURL="";
+ state.view="library";state.serverPagination=false;state.pagination=null;
+ state.roles=[];state.collections=[];state.drafts=[];state.labels=[];state.projects=[];state.recycle=[];
+ state.selected.clear();state.recycleSelected.clear();state.collectionPage=null;state.detailRelatives=[];state.draftCursor=null;
+ state.modelConfig=null;state.analysisEnabled=false;state.editTags=[];state.downloadBusy=false;
+ state.filters={};state.page=1;$("#search").value="";
+ $("#sort").value="id";$("#projectFilter").innerHTML='<option value="">灵感集</option>';
+ $("#content").replaceChildren();$("#filters").replaceChildren();$("#activeFilters").replaceChildren();
+ $("#activeFilters").hidden=true;renderHeading();selection();
+}
+function showAuth(){
+ clearSessionView();
+ stopUploadSession();cancelDetailRequest();state.user=null;
+ codexLocal.token="";codexLocal.connected=false;codexLocal.models=[];codexLocal.providers={};
+ $("#app").hidden=true;authMode("login");$("#authScreen").hidden=false;$("#modal").close();$("#userName").textContent="";
+ resetWorkspace();
+}
 // Scene styles load with the document to avoid the old login theme flashing.
 const scene=document.querySelector(".character-scene");
 const scenePictures=["/scene-palace.png","/scene-blue.png","/scene-gold.png","/scene-silver.png","/scene-qingxiao-portrait.png","/scene-qingxiao-full.png"];
@@ -110,6 +127,7 @@ try{globalThis.indexedDB?.deleteDatabase("atlas-login-vault")}catch{}
 const keepLogin=$("#rememberPassword");
 try{keepLogin.setAttribute("aria-pressed",String(localStorage.getItem("atlas-keep-login")!=="0"))}catch{keepLogin.setAttribute("aria-pressed","false")}
 keepLogin.onclick=()=>{
+ stopSessionProbe();
  const keep=keepLogin.getAttribute("aria-pressed")!=="true";
  keepLogin.setAttribute("aria-pressed",String(keep));
  try{localStorage.setItem("atlas-keep-login",keep?"1":"0")}catch{}
@@ -150,6 +168,7 @@ function rememberSessionId(result,notify=true){
  }
 }
 function clearSessionView(){
+ stopSessionProbe();
  authEpoch++;signedInSession="";
  $("#app").hidden=true;
  $("#modalContent").replaceChildren();
@@ -207,10 +226,14 @@ window.addEventListener("storage",event=>{
   }
   if(!event.newValue&&$("#authError").textContent===logoutWaiting)$("#authError").textContent="";
  }
- if(event.key===sessionChangeKey&&event.newValue&&event.newValue!==signedInSession&&state.user)showAuth();
+ if(event.key===sessionChangeKey&&event.newValue&&event.newValue!==signedInSession){
+  if(state.user)showAuth();
+  else if(sessionProbe){stopSessionProbe();$("#authScreen").hidden=false}
+ }
 });
 document.addEventListener("visibilitychange",()=>document.body.classList.toggle("scene-paused",document.hidden));
 function authMode(mode){
+ stopSessionProbe();
  state.authMode=mode;$("#authError").textContent="";$("#authForm").reset();
  const registering=mode==="register",invite=$("#authForm").elements.inviteCode;
  $("#inviteCodeLabel").hidden=invite.disabled=!registering;
@@ -221,7 +244,7 @@ function authMode(mode){
  $("#passwordLabel").textContent=mode==="recover"?"新密码":"密码";$("#authSubmit").textContent={login:"登录",register:"创建账号",recover:"重设密码"}[mode];
  $("#authForm").elements.password.autocomplete=mode==="login"?"current-password":"new-password";
 }
-async function loginReady(user){stopUploadSession();uploadSession=new AbortController();state.user=user;restoreTaskReceipts(user.id);updateSyncLabel(null);globalThis.resumeBaiduBackup?.();loadCodexPreference();if(globalThis.atlasDesktop)pairDesktopModel();state.filters={};state.selected.clear();state.view="library";$("#authScreen").hidden=true;$("#app").hidden=false;$("#userName").textContent=user.name+" · "+user.email;await refresh()}
+async function loginReady(user){stopSessionProbe();stopUploadSession();resetWorkspace();uploadSession=new AbortController();state.user=user;restoreTaskReceipts(user.id);updateSyncLabel(null);globalThis.resumeBaiduBackup?.();loadCodexPreference();if(globalThis.atlasDesktop)pairDesktopModel();state.filters={};state.selected.clear();state.view="library";$("#authScreen").hidden=true;$("#app").hidden=false;$("#userName").textContent=user.name+" · "+user.email;await refresh()}
 function recoveryDialog(code){
  modal("请保存账号恢复代码",'<p class="note">这是你的独立账号恢复凭据，仅本次显示。请保存到密码管理器。忘记密码后可用邮箱和此代码恢复账号。它不会发送到邮箱，也不要分享给其他人。</p><p class="code">'+esc(code)+'</p><div class="dialog-actions"><button id="copyRecovery">复制代码</button><button id="savedRecovery" class="primary">我已保存</button></div>');
  $("#copyRecovery").onclick=async()=>{try{await navigator.clipboard.writeText(code);toast("已复制")}catch{toast("请选择代码并手动复制")}};
@@ -230,6 +253,7 @@ function recoveryDialog(code){
 $("#authForm").onsubmit=async e=>{
  e.preventDefault();
  if($("#authScreen").hidden||$("#authSubmit").disabled)return;
+ stopSessionProbe();
  const mode=state.authMode,form=e.currentTarget,b=Object.fromEntries(new FormData(form));
  if(mode==="register"){
   b.inviteCode=b.inviteCode.trim();
@@ -277,7 +301,7 @@ function updateSyncLabel(result){
  label.textContent=message;
  label.hidden=!message;
 }
-window.addEventListener("offline",()=>updateSyncLabel("offline"));
+window.addEventListener("offline",()=>{libraryAbort?.abort();updateSyncLabel("offline")});
 function watchAssetRevision(role,container,editing=false){
  if(!role.identity||role.uploadDraft||role.deletedAt||!container)return;
  const button=document.createElement("button");
@@ -307,9 +331,10 @@ function libraryURL(){return "/api/library?"+new URLSearchParams({view:state.vie
 async function refresh(silent=false,{background=false}={}){
  if(!state.user)return;const request=++libraryRequest,owner=state.user.id,path=libraryURL(),previousPath=loadedLibraryURL,before=libraryPaintState(),mutation=libraryMutation;
  libraryAbort?.abort();const controller=libraryAbort=new AbortController();loadingLibraryURL=path;
+ const readSignal=()=>AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]);
  try{
- const extras=!silent||Date.now()-libraryExtrasUpdated>60000,r=await api(path+(extras?"":"&extras=0"),{signal:controller.signal});if(request!==libraryRequest||state.user?.id!==owner)return;
- const taskIds=[...new Set(ownedUploadJobs().filter(j=>!j.saved).flatMap(j=>j.items.filter(i=>!i.saved&&!i.cancelled).map(i=>i.role?.identity).filter(Boolean)))];if(taskIds.length){r.taskAssets=[];for(let offset=0;offset<taskIds.length;offset+=100){const chunk=await api("/api/upload-state",{method:"POST",body:JSON.stringify({identities:taskIds.slice(offset,offset+100)}),signal:controller.signal});r.taskAssets.push(...chunk.taskAssets)}}if(request!==libraryRequest||state.user?.id!==owner)return;
+ const extras=!silent||Date.now()-libraryExtrasUpdated>60000,r=await api(path+(extras?"":"&extras=0"),{signal:readSignal()});if(request!==libraryRequest||state.user?.id!==owner)return;
+ const taskIds=[...new Set(ownedUploadJobs().filter(j=>!j.saved).flatMap(j=>j.items.filter(i=>!i.saved&&!i.cancelled).map(i=>i.role?.identity).filter(Boolean)))];if(taskIds.length){r.taskAssets=[];for(let offset=0;offset<taskIds.length;offset+=100){const chunk=await api("/api/upload-state",{method:"POST",body:JSON.stringify({identities:taskIds.slice(offset,offset+100)}),signal:readSignal()});r.taskAssets.push(...chunk.taskAssets)}}if(request!==libraryRequest||state.user?.id!==owner)return;
  if(state.serverPagination&&path!==libraryURL())return;
  if(background&&document.querySelector("#modal[open], #filterPopover"))return;
  if(extras&&mutation===libraryMutation)libraryExtrasUpdated=Date.now();
@@ -318,7 +343,7 @@ async function refresh(silent=false,{background=false}={}){
  const valid=new Set(state.roles.map(r=>r.identity));for(const id of state.selected)if(!valid.has(id))state.selected.delete(id);
  const recycled=new Set(state.recycle.map(r=>r.identity));for(const id of state.recycleSelected)if(!recycled.has(id))state.recycleSelected.delete(id);
  updateSyncLabel("success");
- if(previousPath!==path||before!==libraryPaintState())render();if(r.migrationPending){libraryExtrasUpdated=0;setTimeout(()=>refresh(true),1000)}if(!silent)toast(r.migrationPending?"正在同步现有素材，请稍候…":"已同步云端数据");
+ if(previousPath!==path||before!==libraryPaintState())render();if(r.migrationPending){libraryExtrasUpdated=0;setTimeout(()=>{if(request===libraryRequest)refresh(true)},1000)}if(!silent)toast(r.migrationPending?"正在同步现有素材，请稍候…":"已同步云端数据");
  }catch(e){if(e.name!=="AbortError"&&request===libraryRequest){updateSyncLabel("error");if(!background){if(state.view==="library"&&path===libraryURL()&&loadedLibraryURL!==path)updateFilterTotal("筛选失败");toast(e.message)}return false}}finally{if(request===libraryRequest)loadingLibraryURL=""}
 }
 refresh.supportsBackground = true;
@@ -568,11 +593,14 @@ function showChildMatches(parent){
  }
  more.onclick=load;load();
 }
+function renderHeading(){
+ $(".header-actions").hidden=state.view==="recycle";
+ $("#viewTitle").textContent="灵感总览";$("#viewSubtitle").textContent="THE INSPIRATION ATLAS";$("#viewDescription").textContent="把片刻灵感，收藏成自己的图鉴。";
+ const titles={library:["灵感总览","THE INSPIRATION ATLAS"],taxonomy:["标签库","CLASSIFY YOUR INSPIRATION"],projects:["灵感集","ORGANIZE YOUR COLLECTION"],recycle:["回收站","RESTORE YOUR ASSETS"]};$("#viewTitle").textContent=titles[state.view][0];$("#viewSubtitle").textContent=titles[state.view][1];$("#libraryTools").hidden=state.view!=="library";document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===state.view));if(state.view!=="library"){$("#viewDescription").textContent=state.view==="taxonomy"?"父类别固定，在输入或选择子标签中扩展词库。":state.view==="recycle"?"恢复素材，原文件保持完整。":"按灵感集整理你的素材。";}
+}
 function render(){
  if(state.serverPagination&&loadedLibraryURL!==libraryURL()){updateFilterTotal("筛选中…");if(loadingLibraryURL!==libraryURL())refresh(true);return}
- renderFilters();$(".header-actions").hidden=state.view==="recycle";
- $("#viewTitle").textContent="灵感总览";$("#viewSubtitle").textContent="THE INSPIRATION ATLAS";$("#viewDescription").textContent="把片刻灵感，收藏成自己的图鉴。";
- const titles={library:["灵感总览","THE INSPIRATION ATLAS"],taxonomy:["标签库","CLASSIFY YOUR INSPIRATION"],projects:["灵感集","ORGANIZE YOUR COLLECTION"],recycle:["回收站","RESTORE YOUR ASSETS"]};$("#viewTitle").textContent=titles[state.view][0];$("#viewSubtitle").textContent=titles[state.view][1];$("#libraryTools").hidden=state.view!=="library";document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===state.view));if(state.view!=="library"){$("#viewDescription").textContent=state.view==="taxonomy"?"父类别固定，在输入或选择子标签中扩展词库。":state.view==="recycle"?"恢复素材，原文件保持完整。":"按灵感集整理你的素材。";renderAuxiliary();return}
+ renderFilters();renderHeading();if(state.view!=="library"){renderAuxiliary();return}
  const list=filtered(),pageSize=galleryPageSize(),max=state.serverPagination?state.pagination.pages:Math.max(1,Math.ceil(list.length/pageSize));state.page=Math.min(state.page,max);
  updateFilterTotal("匹配 "+(state.serverPagination?state.pagination.total:list.length)+" 项");
  $("#content").innerHTML=list.length?'<div class="results-bar"><span>发现灵感</span><button id="clearFilters" class="text-button">重置筛选</button></div><div class="grid">'+(state.serverPagination?list:list.slice((state.page-1)*pageSize,state.page*pageSize)).map(r=>card(r)).join("")+'</div><nav class="gallery-pagination" aria-label="素材分页"><span class="muted">共 '+(state.serverPagination?state.pagination.total:list.length)+' 项 · '+state.page+' / '+max+'</span><button data-page="-1" '+(state.page===1?"disabled":"")+'>上一页</button><button data-page="1" '+(state.page===max?"disabled":"")+'>下一页</button><form class="page-jump" id="pageJumpForm"><label for="pageJumpInput">页码</label><input id="pageJumpInput" type="number" inputmode="numeric" min="1" max="'+max+'" step="1" value="'+state.page+'" aria-label="跳转页码" required><button type="submit">跳转</button></form></nav>':'<div class="empty">尚未发现匹配的灵感。上传图片或文件夹，开始收藏你的图鉴。<p><button id="clearFilters">重置筛选</button></p></div>';selection();
@@ -580,7 +608,7 @@ function render(){
 }
 function renderAuxiliary(){
  if(state.view==="recycle"){
-  $("#content").innerHTML='<div class="selection-bar"><button type="button" id="recycleAll" class="text-selection" aria-pressed="false">全选</button><span id="recycleCount"></span><button id="purgeSelected" class="danger">删除选中</button><button id="clearRecycle" class="danger">清空</button></div>'+(state.recycle.length?'<div class="grid">'+state.recycle.map(r=>card(r,true)).join("")+'</div>':'<div class="empty">回收站为空</div>');recycleSelection();$("#recycleAll").onclick=()=>{const select=$("#recycleAll").getAttribute("aria-pressed")!=="true";for(const r of state.recycle)select?state.recycleSelected.add(r.identity):state.recycleSelected.delete(r.identity);renderAuxiliary()};$("#purgeSelected").onclick=()=>purgeDialog(state.recycle.filter(r=>state.recycleSelected.has(r.identity)));$("#clearRecycle").onclick=async()=>{if(!state.serverPagination){purgeDialog([...state.recycle],true);return}const owner=state.user?.id,button=$("#clearRecycle");button.disabled=true;try{const rows=[];let page=1,pages=1;do{const r=await api("/api/library?view=recycle&extras=0&size=100&page="+page);if(owner!==state.user?.id)return;rows.push(...r.recycle);pages=r.pagination.pages;page++}while(page<=pages);purgeDialog([...new Map(rows.map(r=>[r.identity,r])).values()],true)}catch(e){toast(e.message)}finally{if(button.isConnected)button.disabled=false}};
+  $("#content").innerHTML='<div class="selection-bar"><button type="button" id="recycleAll" class="text-selection" aria-pressed="false">全选</button><span id="recycleCount"></span><button id="purgeSelected" class="danger">删除选中</button><button id="clearRecycle" class="danger">清空</button></div>'+(state.recycle.length?'<div class="grid">'+state.recycle.map(r=>card(r,true)).join("")+'</div>':'<div class="empty">回收站为空</div>');recycleSelection();$("#recycleAll").onclick=()=>{const select=$("#recycleAll").getAttribute("aria-pressed")!=="true";for(const r of state.recycle)select?state.recycleSelected.add(r.identity):state.recycleSelected.delete(r.identity);renderAuxiliary()};$("#purgeSelected").onclick=()=>purgeDialog(state.recycle.filter(r=>state.recycleSelected.has(r.identity)));$("#clearRecycle").onclick=()=>purgeDialog([...state.recycle],true);
   if(state.serverPagination){const p=state.pagination;$("#content").insertAdjacentHTML("beforeend",'<nav class="gallery-pagination"><span>共 '+p.total+' 项 · '+p.page+' / '+p.pages+'</span><button id="recyclePrevious" '+(p.page===1?'disabled':'')+'>上一页</button><button id="recycleNext" '+(p.page===p.pages?'disabled':'')+'>下一页</button><span class="muted">全选仅选择当前页</span></nav>');$("#recyclePrevious").onclick=()=>{state.page--;render()};$("#recycleNext").onclick=()=>{state.page++;render()}}
  }else if(state.view==="taxonomy"){
   $("#content").innerHTML=ATLAS.taxonomy.map(d=>{
@@ -592,7 +620,87 @@ function renderAuxiliary(){
  }
 }
 function recycleSelection(){const count=state.recycleSelected.size;$("#recycleCount").textContent="已选 "+count+" 项";$("#purgeSelected").disabled=!count;$("#clearRecycle").disabled=!state.recycle.length;setTextSelection($("#recycleAll"),!!state.recycle.length&&state.recycle.every(r=>state.recycleSelected.has(r.identity)),count>0&&count<state.recycle.length)}
-async function purgeDialog(roles,clear=false){if(!roles.length)return;const session=uploadSession;let storage=backgroundBaidu;try{if(!storage)storage=await loadBaiduStatus()}catch(e){if(!session.signal.aborted)toast(e.message);return}if(session.signal.aborted)return;const primary=storage.primaryStorage==="baidu",items=roles.map(r=>({identity:r.identity,revision:r.revision}));modal(clear?"清空回收站":"永久删除素材",'<p>将永久删除这 '+items.length+' 份素材及其集合和原文件，删除后无法恢复。</p>'+(primary?'<p class="form-note">同时删除这些素材由本站写入百度网盘的原图、预览和缩略图。旧站已存在的文件仅解除本站关联。</p>':'<label class="check"><input type="checkbox" id="deleteBaiduBackup">同时删除百度网盘备份</label><p class="form-note">勾选后只删除这些素材对应的应用备份。网盘删除失败时保留网站素材和备份记录，可重新选择重试；不勾选则保留网盘文件。</p>')+'<p id="purgeError" class="error"></p><div class="dialog-actions"><button id="cancelPurge">取消</button><button id="confirmPurge" class="danger">确认永久删除</button></div>');$("#cancelPurge").onclick=()=>$("#modal").close();$("#confirmPurge").onclick=async()=>{const button=$("#confirmPurge");button.disabled=true;$("#closeModal").disabled=true;try{let deleted=0,failed=0;const deleteBaiduBackup=!!$("#deleteBaiduBackup")?.checked;for(let i=0;i<items.length;i+=25){const r=await securePost("/api/assets/purge",{items:items.slice(i,i+25),deleteBaiduBackup});deleted+=r.deleted;failed+=r.failed||0}await refresh(true);$("#modal").close();toast("已永久删除 "+deleted+" 项"+(failed?"；部分文件删除失败，可重新选择重试":deleted<items.length?"；部分素材已变化，请重新选择":""))}catch(e){await refresh(true);$("#purgeError").textContent=e.message;button.disabled=false}finally{if($("#closeModal"))$("#closeModal").disabled=false}}}
+async function purgeDialog(roles,clear=false){
+ if(!roles.length)return;
+ const session=uploadSession,items=roles.map(({identity,revision})=>({identity,revision}));
+ const selected=new Set(items.map(i=>i.identity));
+ const paged=state.serverPagination;
+ const preview=()=>post("/api/assets/purge-preview",clear?{clear:true}:{items},session.signal).then(r=>r.rows);
+ const signature=rows=>JSON.stringify(rows.map(r=>[r.identity,r.revision,r.parent]));
+ const title=clear?"清空回收站":"永久删除素材";
+ modal(title,'<p id="purgeSummary">正在核对回收站…</p><div id="purgeOptions"></div><p id="purgeError" class="error" role="alert"></p><div class="dialog-actions"><button id="cancelPurge">取消</button><button id="confirmPurge" class="danger" disabled>确认永久删除</button></div>');
+ const dialog=$("#modal"),close=$("#closeModal"),cancel=$("#cancelPurge"),button=$("#confirmPurge"),summary=$("#purgeSummary"),errors=$("#purgeError");
+ const current=()=>!session.signal.aborted&&session===uploadSession&&button.isConnected&&dialog.open;
+ cancel.onclick=()=>dialog.close();
+ let rows,primary;
+ try{
+  const storage=backgroundBaidu||await loadBaiduStatus();
+  if(!current())return;
+  primary=storage.primaryStorage==="baidu";
+  rows=paged?await preview():state.recycle.filter(r=>clear||selected.has(r.identity)||selected.has(r.relatedAssetIdentity))
+   .map(r=>({identity:r.identity,revision:r.revision,name:r.name,parent:r.relatedAssetIdentity,linked:r.deletedWithMain}));
+  if(!current())return;
+  if(!rows.length)throw Error("回收站已变化，请刷新后重新选择");
+ }catch(e){if(current()){summary.textContent="无法确认删除范围";errors.textContent=e.message;await refresh(true)}return}
+ const byId=new Map(rows.map(r=>[r.identity,r]));
+ const children=rows.filter(r=>r.parent);
+ const mains=rows.length-children.length,separate=children.filter(r=>byId.has(r.parent)&&r.linked!==r.parent).length;
+ const extra=clear?0:rows.length-selected.size;
+ summary.textContent="将永久删除 "+rows.length+" 张素材（主图 "+mains+" 张，子图 "+children.length+" 张）。"+
+  (extra?"包含未单独勾选的关联子图 "+extra+" 张。":"")+(separate?"其中 "+separate+" 张子图曾单独移入回收站。":"")+"删除后无法恢复。";
+ $("#purgeOptions").innerHTML=primary?'<p class="form-note">同时删除这些素材由本站写入百度网盘的原图、预览和缩略图。旧站已存在的文件仅解除本站关联。</p>':'<label class="check"><input type="checkbox" id="deleteBaiduBackup">同时删除百度网盘备份</label><p class="form-note">网盘删除失败时保留网站素材和备份记录。不勾选则保留网盘文件。</p>';
+ const option=$("#deleteBaiduBackup");
+ // Submit only the reviewed identities and versions, with all children before their parents.
+ let pending=[...children,...rows.filter(r=>!r.parent)],deleted=0,skipped=0,firstPass=true;
+ const preventClose=e=>e.preventDefault();
+ button.disabled=false;
+ button.onclick=async()=>{
+  if(button.disabled||!current())return;
+  button.disabled=close.disabled=cancel.disabled=true;
+  if(option)option.disabled=true;
+  errors.textContent="";
+  dialog.addEventListener("cancel",preventClose);
+  try{
+   if(paged&&firstPass&&signature(await preview())!==signature(rows))throw Error("删除范围已变化，请刷新后重新确认");
+   if(!current())return;
+   firstPass=false;
+   const retry=[],messages=[];
+   const batchSize=primary?2:25;
+   for(let n=0;n<pending.length;n+=batchSize){
+    const batch=pending.slice(n,n+batchSize).map(({identity,revision})=>({identity,revision}));
+    const r=await securePost("/api/assets/purge",{items:batch,exact:true,deleteBaiduBackup:!!option?.checked});
+    if(!current())return;
+    deleted+=r.deleted+(r.collectionDeleted||0);
+    summary.textContent="正在永久删除，已删除 "+deleted+" / "+rows.length+" 张";
+    skipped+=r.changed?.length||0;
+    for(const failure of r.errors||[]){
+     const original=byId.get(failure.identity);
+     if(!original||!Number.isInteger(failure.revision))continue;
+     retry.push({...original,revision:failure.revision});
+     messages.push((original.name||"素材")+" · "+failure.error);
+    }
+   }
+   pending=retry;
+   await refresh(true);
+   if(!current())return;
+   const result="已永久删除 "+deleted+" / "+rows.length+" 张"+(skipped?"，"+skipped+" 张状态已变化，请重新核对":"");
+   if(!pending.length&&!skipped){dialog.close();toast(result);return}
+   summary.textContent=result+(retry.length?"，"+retry.length+" 张未完成":"");
+   errors.textContent=messages.slice(0,3).join("。")+(messages.length>3?"。其他失败原因请查看回收站。":"");
+   cancel.textContent="关闭";
+   button.textContent="仅重试失败项";
+   button.hidden=!pending.length;
+   button.disabled=!pending.length;
+  }catch(e){
+   if(!current())return;
+   errors.textContent=e.name==="AbortError"?"操作已取消，请重新核对回收站。":e.message+"。请重新核对回收站。";
+   cancel.textContent="关闭";button.hidden=true;await refresh(true);
+  }finally{
+   dialog.removeEventListener("cancel",preventClose);
+   if(current())close.disabled=cancel.disabled=false;
+  }
+ };
+}
 function roleByIdentity(id){return [...state.roles,...state.recycle].find(r=>r.identity===id)}
 function assetPath(r,action=""){return"/api/assets/"+r.id+(action?"/"+action:"")+"?v="+encodeURIComponent(r.identity)}
 function groupedTags(tags){return '<dl class="analysis-tags">'+ATLAS.taxonomy.map(d=>{const names=[...new Set(tags.filter(t=>t.dimension===d.id).map(t=>t.name))];return names.length?'<div><dt>'+esc(d.name)+'</dt><dd>'+names.map(n=>'<span class="chip">'+esc(n)+'</span>').join("")+'</dd></div>':""}).join("")+'</dl>'}
@@ -826,7 +934,7 @@ function restoreUploadJobs(library){
   const rows=roles.filter(r=>r.uploadBatch===batch),old=uploadJobs.get(batch);
   if(old?.active)continue;
   const items=rows.map(r=>({role:r,uploadRequestId:r.uploadRequestId,name:r.name||r.filename,file:null,status:r.analysisStatus==="done"?"分析完成":r.analysisStatus==="failed"?"分析失败":"等待分析",error:r.analysisError||""}));
-  if(old){for(const item of items){const known=old.items.find(i=>i.role?.identity===item.role.identity||item.uploadRequestId&&i.uploadRequestId===item.uploadRequestId);if(known){Object.assign(known,item,{saved:false,cancelled:false})}else old.items.push(item)}if(!old.saved)old.status="等待保存"}else uploadJobs.set(batch,{sessionSignal:uploadSession.signal,restoredIncomplete:true,paused:true,collectionMode:rows.some(r=>r.uploadMode==="collection"),relatedAssetIdentity:rows[0].relatedAssetIdentity||"",id:batch,owner:state.user.id,createdAt:Date.parse(rows[0].createdAt),items,fields:{},tags:[],projects:[],auto:rows.some(r=>r.uploadAutoAnalyze||r.analysisStatus),choice:rows[0].uploadSettings?.choice||(codexLocal.connected?codexLocal.provider+":"+codexLocal.model:"api"),concurrency:rows[0].uploadSettings?.concurrency||3,status:rows.some(r=>r.uploadAutoAnalyze&&r.analysisStatus!=="done")?"已暂停，等待继续未完成分析":"等待保存",active:false,stopRequested:false,cancelRequested:false});
+  if(old){for(const item of items){const known=old.items.find(i=>i.role?.identity===item.role.identity||item.uploadRequestId&&i.uploadRequestId===item.uploadRequestId);if(known){Object.assign(known,item,{saved:false,cancelled:false})}else old.items.push(item)}if(!old.saved)old.status="等待保存"}else uploadJobs.set(batch,{sessionSignal:uploadSession.signal,restoredIncomplete:true,paused:true,mainNeedsSelection:rows.some(r=>r.uploadMode==="collection"&&!r.relatedAssetIdentity),collectionMode:rows.some(r=>r.uploadMode==="collection"),relatedAssetIdentity:rows[0].relatedAssetIdentity||"",id:batch,owner:state.user.id,createdAt:Date.parse(rows[0].createdAt),items,fields:{},tags:[],projects:[],auto:rows.some(r=>r.uploadAutoAnalyze||r.analysisStatus),choice:rows[0].uploadSettings?.choice||(codexLocal.connected?codexLocal.provider+":"+codexLocal.model:"api"),concurrency:rows[0].uploadSettings?.concurrency||3,status:rows.some(r=>r.uploadAutoAnalyze&&r.analysisStatus!=="done")?"已暂停，等待继续未完成分析":"等待保存",active:false,stopRequested:false,cancelRequested:false});
  }
  if($("#modal").dataset.kind==="background-tasks")paintBackgroundTasks();
 }
@@ -844,16 +952,21 @@ function uploadSummary(job){
  for(const item of job.items){const label=uploadOutcome(item);counts.set(label,(counts.get(label)||0)+1)}
  return ["已入库","待保存","需重选文件","失败","待上传","处理中","待确认重复","已取消"].filter(k=>counts.has(k)).map(k=>k+" "+counts.get(k)+" 张").join(" · ");
 }
+function canPickUploadMain(item){
+ return !!item&&!item.cancelled&&!item.cancelRequested&&!item.saved&&!item.role?.cancelPending;
+}
 // Keep only task metadata on this device. File bytes must be picked again after reload.
 function writeTaskReceipt(job){
  clearTimeout(job.receiptTimer);job.receiptTimer=null;
  if(!currentUpload(job)||!job.started)return;
  const items=job.items.map(i=>({uploadRequestId:i.uploadRequestId,fileKey:i.fileKey,name:i.name,
   identity:i.role?.identity,saved:!!i.saved,cancelled:!!i.cancelled,error:i.error||"",edited:!!i.edited}));
+ const main=canPickUploadMain(job.mainItem)?job.mainItem:null;
  const record={id:job.id,owner:job.owner,createdAt:job.createdAt,items,auto:job.auto,choice:job.choice,concurrency:job.concurrency,
-  collectionMode:job.collectionMode,relatedAssetIdentity:job.relatedAssetIdentity,mainRequest:job.mainItem?.uploadRequestId,
+  collectionMode:job.collectionMode,relatedAssetIdentity:job.relatedAssetIdentity,mainRequest:main?.uploadRequestId,
+  mainIdentity:main?.role?.identity,mainNeedsSelection:!!job.collectionMode&&!job.collectionRoot&&(!main||!!job.mainNeedsSelection),
   collectionRoot:job.collectionRoot?{identity:job.collectionRoot.identity,name:job.collectionRoot.name}:null};
- try{localStorage.setItem("atlas-task:"+job.owner+":"+job.id,JSON.stringify(record))}catch{}
+ try{localStorage.setItem("atlas-task:"+job.owner+":"+job.id,JSON.stringify(record));return true}catch{return false}
 }
 function flushTaskReceipts(){
  for(const job of uploadJobs.values())if(job.receiptTimer)writeTaskReceipt(job);
@@ -861,19 +974,25 @@ function flushTaskReceipts(){
 window.addEventListener("pagehide",flushTaskReceipts);
 function restoreTaskReceipts(owner){
  const prefix="atlas-task:"+owner+":";
- try{
-  for(const key of Object.keys(localStorage).filter(k=>k.startsWith(prefix))){
+ let keys;
+ try{keys=Object.keys(localStorage).filter(k=>k.startsWith(prefix))}catch{return}
+ for(const key of keys){
+  try{
    const record=JSON.parse(localStorage.getItem(key));
-   if(record.owner!==owner||!Array.isArray(record.items))continue;
+   if(record.owner!==owner||key!==prefix+record.id||!Array.isArray(record.items))continue;
    const complete=record.items.every(i=>i.saved||i.cancelled);
    if(complete&&Date.now()-record.createdAt>7*86400000){localStorage.removeItem(key);continue}
    const items=record.items.map(i=>({...i,role:i.identity?{identity:i.identity,name:i.name}:null,file:null,
     status:i.cancelled?"已取消":i.saved?"已入库":i.identity?"等待刷新":"需重选文件"}));
-   const job={...record,items,mainItem:items.find(i=>i.uploadRequestId===record.mainRequest),sessionSignal:uploadSession.signal,
+   // Never guess a cover by position after a cancelled selection or a reordered cloud refresh.
+   const matched=items.find(i=>record.mainRequest&&i.uploadRequestId===record.mainRequest)
+    ||items.find(i=>record.mainIdentity&&i.identity===record.mainIdentity);
+   const mainItem=!record.mainNeedsSelection&&canPickUploadMain(matched)?matched:null;
+   const job={...record,items,mainItem,mainNeedsSelection:!!record.collectionMode&&!record.collectionRoot&&!mainItem,sessionSignal:uploadSession.signal,
     started:true,paused:true,restoredIncomplete:!complete,saved:complete,fields:{},tags:[],projects:[],status:complete?"处理完成":"等待继续"};
    uploadJobs.set(job.id,job);
-  }
- }catch{}
+  }catch{continue}
+ }
 }
 function unfinishedItems(job,failedOnly=false){return job.items.filter(i=>(i.role||i.file)&&!i.duplicate&&!i.role?.cancelPending&&!i.saved&&!i.cancelled&&!uploadItemBusy(i)&&(failedOnly?i.role?.analysisStatus==="failed"||i.status==="分析失败":i.role?.analysisStatus!=="done"))}
 async function continueUpload(job,failedOnly=false){if(!currentUpload(job))return;if(!canAnalyze()){toast("请先连接模型或配置 API 模型");return}await syncUploadRoles(job);if(!currentUpload(job))return;job.paused=false;const items=unfinishedItems(job,failedOnly);if(!items.length){toast("没有可继续分析的素材");return}job.auto=true;await runUploadTask(job,true,null,false,{auto:true,resumeItems:items})}
@@ -993,13 +1112,16 @@ async function runUploadTask(job,retry=false,onlyItem=null,forceAnalysis=false,o
 }
 async function cancelUploadItem(job,item){
  if(item.saving||item.saved||item.cancelled||!currentUpload(job))return;
+ if(job.collectionMode&&!job.collectionRoot&&job.mainItem===item){
+  job.mainItem=null;job.mainNeedsSelection=true;writeTaskReceipt(job);
+ }
  const busy=!!item.busy;item.cancelRequested=true;item.error="";item.status="等待取消";taskChanged(job);
  if(!busy)await discardUploadItem(job,item);
 }
 async function discardUploadItem(job,item){
  if(!currentUpload(job))return;
  try{if(item.role){const result=await post("/api/upload-batches",{batch:job.id,action:"cancel",identities:[item.role.identity]},job.sessionSignal||uploadSession.signal);if(result.failed)throw new Error("临时数据清理失败，请重试取消");if(result.skipped?.length){item.cancelRequested=false;await syncUploadRoles(job,item);taskChanged(job);toast("素材已在其他设备保存，未取消");return}}
-  item.cancelled=true;item.cancelRequested=false;item.file=null;item.role=null;item.duplicate=null;item.error="";item.status="已取消";await refresh(true);taskChanged(job);
+  item.cancelled=true;item.cancelRequested=false;item.file=null;item.role=null;item.duplicate=null;item.error="";item.status="已取消";writeTaskReceipt(job);await refresh(true);taskChanged(job);
  }catch(error){item.cancelRequested=false;item.error=error.message;item.status="取消失败";taskChanged(job)}
 }
 async function cancelUploadTask(job){
@@ -1021,7 +1143,7 @@ async function saveUploadTask(job,onlyItem=null){
  if(job.collectionMode)onlyItem=null;
  if((Array.isArray(onlyItem)?onlyItem.some(uploadItemBusy):onlyItem?uploadItemBusy(onlyItem):job.active)){if($("#modal").dataset.taskId===job.id)$("#modal").close();toast("任务继续在后台运行，分析完成后可再保存");return}
  const selected=(Array.isArray(onlyItem)?onlyItem:onlyItem?[onlyItem]:job.items).filter(i=>i.role&&!i.saved&&!i.cancelled&&!i.cancelRequested&&!uploadItemBusy(i));if(!selected.length)return;
- if(job.collectionMode&&!job.collectionRoot){const main=job.mainItem;if(!main?.role||main.cancelled||main.cancelRequested||main.role.cancelPending){job.error='请先选择一张已上传成功的主图，再保存集合';taskChanged(job);return}}
+ if(job.collectionMode&&!job.collectionRoot){const main=job.mainItem;if(!main?.role||!canPickUploadMain(main)||job.mainNeedsSelection){job.error='请先选择一张已上传成功的主图，再保存集合';taskChanged(job);return}}
  for(const item of selected){item.saving=true;item.runToken=null}job.savingCount=(job.savingCount||0)+1;updateUploadActivity(job);job.status="正在保存";job.error="";taskChanged(job);
  try{
   let result={roles:[],backupQueued:false,backupError:""};
@@ -1113,7 +1235,11 @@ const concurrencyField=document.createElement("label");concurrencyField.innerHTM
   const remaining=job.items.filter(i=>!i.saved&&!i.cancelled);if(!remaining.length)return;
   if(direct&&(onlyItem?!!onlyItem.role:remaining.every(i=>i.role))){saveUploadTask(job,onlyItem);return}
   if(fields.namingMode==="custom"&&remaining.some(i=>!i.name.trim())){$("#uploadError").textContent="请为每个素材输入名称";return}
-  Object.assign(job,{fields,projects:selectedProjects("uploadProjects"),auto:job.active?job.auto||auto:auto,choice,concurrency:Number($("#analysisConcurrency").value)||3,started:true,directSave:direct,directItem:onlyItem,saved:false});uploadJobs.set(job.id,job);localStorage.setItem("atlas-analysis-concurrency",String(job.concurrency));runUploadTask(job,retry,onlyItem,force,{fields,projects:[...job.projects],auto,choice,concurrency:job.concurrency,directSave:direct,directItem:onlyItem});
+  Object.assign(job,{fields,projects:selectedProjects("uploadProjects"),auto:job.active?job.auto||auto:auto,choice,concurrency:Number($("#analysisConcurrency").value)||3,started:true,directSave:direct,directItem:onlyItem,saved:false});uploadJobs.set(job.id,job);
+  // Persist request IDs before the first upload, even if the first response is lost.
+  if(writeTaskReceipt(job)===false)toast("无法保存本机任务记录，请保持页面打开直到保存完成");
+  try{localStorage.setItem("atlas-analysis-concurrency",String(job.concurrency))}catch{}
+  runUploadTask(job,retry,onlyItem,force,{fields,projects:[...job.projects],auto,choice,concurrency:job.concurrency,directSave:direct,directItem:onlyItem});
  };
  if(relatedAsset){
   $("#modalContent .dialog-head h2").textContent="上传";
@@ -1396,35 +1522,86 @@ $("#modal").addEventListener("close",()=>{if(!$("#modal").open)$("#modalContent"
 $("#modal").addEventListener("cancel",e=>{if($("#closeModal")?.disabled)e.preventDefault()});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 
-async function restoreSession(){
+// A retry belongs only to the failed startup check. Editing the form, explicitly
+// signing out, or switching sessions in another tab always takes precedence.
+let sessionProbe=null;
+const retryHint="暂时无法确认登录状态，连接恢复后会自动重试，也可手动登录。";
+function stopSessionProbe(){
+ if(!sessionProbe)return;
+ clearTimeout(sessionProbe.timer);
+ sessionProbe.controller?.abort();
+ sessionProbe=null;
+ if($("#authError").textContent===retryHint)$("#authError").textContent="";
+}
+function currentProbe(probe){
+ if(probe!==sessionProbe)return false;
+ const editing=!$("#authScreen").hidden&&[...$("#authForm").querySelectorAll("input")].some(field=>field.value);
+ if(probe.epoch!==authEpoch||state.user||pendingLogout()||editing){
+  stopSessionProbe();return false;
+ }
+ return true;
+}
+async function checkSession(probe){
+ if(!currentProbe(probe)||probe.controller)return;
+ clearTimeout(probe.timer);
+ probe.controller=new AbortController();
+ const signal=AbortSignal.any([probe.controller.signal,AbortSignal.timeout(12000)]);
+ let result;
+ try{
+  result=await api("/api/auth/me",{cache:"no-store",signal});
+ }catch(error){
+  if(!currentProbe(probe))return;
+  probe.controller=null;
+  $("#authScreen").hidden=false;
+  if(error.status&&error.status<500&&error.status!==408){
+   stopSessionProbe();
+   $("#authError").textContent="暂时无法确认登录状态，请刷新重试或手动登录。";
+   return;
+  }
+  $("#authError").textContent=retryHint;
+  if(!document.hidden&&navigator.onLine!==false){
+   probe.timer=setTimeout(resumeSessionProbe,probe.delay);
+   probe.delay=Math.min(60000,probe.delay*2);
+  }
+  return;
+ }
+ if(!currentProbe(probe))return;
+ stopSessionProbe();
+ state.ownerSetup=result.ownerSetup;
+ if(!result.user){
+  authMode(result.ownerSetup?"register":"login");
+  $("#authScreen").hidden=false;
+  return;
+ }
+ rememberSessionId(result,false);
+ try{
+  await loginReady(result.user);
+  if(probe.epoch===authEpoch&&state.user?.id===result.user.id)globalThis.showSecurityNotice?.(result);
+ }catch{
+  if(probe.epoch!==authEpoch)return;
+  showAuth();
+  $("#authError").textContent="无法打开素材库，请刷新重试或手动登录。";
+ }
+}
+function resumeSessionProbe(){
+ if(sessionProbe&&!document.hidden&&navigator.onLine!==false)void checkSession(sessionProbe);
+}
+function restoreSession(){
+ stopSessionProbe();
  if(pendingLogout()){
   authMode("login");$("#authScreen").hidden=false;
   $("#authError").textContent=logoutWaiting;
-  await finishLogout();
-  return;
+  return finishLogout();
  }
- const epoch=authEpoch;
- try{
-  const result=await api("/api/auth/me",{cache:"no-store",signal:AbortSignal.timeout(12000)});
-  if(epoch!==authEpoch||pendingLogout())return;
-  const {user,ownerSetup}=result;
-  state.ownerSetup=ownerSetup;
-  if(user){
-   rememberSessionId(result,false);await loginReady(user);
-   if(epoch===authEpoch&&state.user?.id===user.id)globalThis.showSecurityNotice?.(result);
-   return;
-  }
-  authMode(ownerSetup?"register":"login");
- }catch{
-  if(epoch!==authEpoch)return;
-  if(state.user)showAuth();else authMode("login");
-  $("#authError").textContent="暂时无法确认登录状态，请刷新重试或手动登录。";
- }
- $("#authScreen").hidden=false;
+ sessionProbe={epoch:authEpoch,delay:2000};
+ return checkSession(sessionProbe);
 }
+$("#authForm").addEventListener("input",()=>{if(!$("#authScreen").hidden)stopSessionProbe()});
+window.addEventListener("online",resumeSessionProbe);
+document.addEventListener("visibilitychange",resumeSessionProbe);
 restoreSession();
 
-async function pairDesktopModel(){try{const connection=await globalThis.atlasDesktop.connection();codexLocal.baseURL=connection.baseURL;codexLocal.token=connection.token;const info=await codexRequest("health");codexLocal.models=info.models||[];codexLocal.providers=info.providers||{};codexLocal.maxConcurrent=info.maxConcurrent||5;codexLocal.connected=!!codexLocal.models.length;if(!codexLocal.models.some(m=>m.id===codexLocal.model&&(m.provider||"codex")===codexLocal.provider))chooseLocalDefault()}catch{codexLocal.connected=false}}
+async function pairDesktopModel(){const {signal}=uploadSession;try{const connection=await globalThis.atlasDesktop.connection();if(signal.aborted)return;codexLocal.baseURL=connection.baseURL;codexLocal.token=connection.token;const info=await codexRequest("health",{signal});if(signal.aborted)return;codexLocal.models=info.models||[];codexLocal.providers=info.providers||{};codexLocal.maxConcurrent=info.maxConcurrent||5;codexLocal.connected=!!codexLocal.models.length;if(!codexLocal.models.some(m=>m.id===codexLocal.model&&(m.provider||"codex")===codexLocal.provider))chooseLocalDefault()}catch{if(!signal.aborted)codexLocal.connected=false}}
 
 // Invalidate pending details synchronously, including close buttons with custom handlers.
 $("#modal").addEventListener("click",e=>{if(e.target.closest("#closeModal"))cancelDetailRequest()},true);

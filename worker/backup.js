@@ -104,25 +104,65 @@ async function* backupObjectBytes(object){
  }finally{if(!done)await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 
+// Validate the downloaded bytes against the original upload, before sealing a record.
+// The Worker can hash a stream. Node's fallback holds only one size-bounded image.
+function backupSourceVerifier(object){
+ const size=object.size,expected=object.storedMD5;
+ if(!Number.isSafeInteger(size)||size<=0||size>20*1024*1024||!/^[a-f0-9]{32}$/i.test(expected||''))throw new Error('缺少有效的网盘文件校验信息');
+ let stream;
+ if(typeof crypto.DigestStream==='function'){
+  try{stream=new crypto.DigestStream('MD5')}catch(e){if(e.name!=='NotSupportedError'&&e.name!=='TypeError')throw e}
+ }
+ const writer=stream?.getWriter(),buffer=stream?null:new Uint8Array(size);
+ stream?.digest.catch(()=>{});
+ let seen=0;
+ return {
+  async write(bytes){
+   if(seen+bytes.length>size)throw new Error('网盘文件大小不一致');
+   if(writer)await writer.write(bytes);else buffer.set(bytes,seen);
+   seen+=bytes.length;
+  },
+  async finish(){
+   if(seen!==size)throw new Error('网盘文件大小不一致');
+   if(writer)await writer.close();
+   const actual=stream?Array.from(new Uint8Array(await stream.digest),b=>b.toString(16).padStart(2,'0')).join(''):await mediaMD5(buffer);
+   if(actual!==expected.toLowerCase())throw new Error('网盘文件与上传时的校验值不一致');
+  },
+  async abort(){if(writer)await writer.abort().catch(()=>{})}
+ };
+}
+
 async function* backupObjectString(env,key){
  const object=await bucket(env).get(key);
  if(!object)throw new Error('备份源文件缺失');
- yield '"';
- let carry=new Uint8Array(0);
- for await(const bytes of backupObjectBytes(object)){
-  for(let start=0;start<bytes.length;start+=backupChunk){
-   let part=bytes.subarray(start,start+backupChunk);
-   if(carry.length){
-    const joined=new Uint8Array(carry.length+part.length);
-    joined.set(carry);joined.set(part,carry.length);part=joined;
+ let verifier,complete=false;
+ try{
+  if(env.BAIDU_PRIMARY)verifier=backupSourceVerifier(object);
+  yield '"';
+  let carry=new Uint8Array(0);
+  for await(const bytes of backupObjectBytes(object)){
+   if(verifier)await verifier.write(bytes);
+   for(let start=0;start<bytes.length;start+=backupChunk){
+    let part=bytes.subarray(start,start+backupChunk);
+    if(carry.length){
+     const joined=new Uint8Array(carry.length+part.length);
+     joined.set(carry);joined.set(part,carry.length);part=joined;
+    }
+    const end=part.length-part.length%3;
+    if(end)yield encode64(part.subarray(0,end));
+    carry=part.slice(end);
    }
-   const end=part.length-part.length%3;
-   if(end)yield encode64(part.subarray(0,end));
-   carry=part.slice(end);
+  }
+  if(verifier)await verifier.finish();
+  complete=true;
+  if(carry.length)yield encode64(carry);
+  yield '"';
+ }finally{
+  if(!complete){
+   await verifier?.abort();
+   if(object.body?.cancel&&!object.body.locked)await object.body.cancel().catch(()=>{});
   }
  }
- if(carry.length)yield encode64(carry);
- yield '"';
 }
 
 const savedBackupWhere="owner_id=? AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.backupPending'),'')=''";

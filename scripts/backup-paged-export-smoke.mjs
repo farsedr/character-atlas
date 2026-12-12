@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { webcrypto } from 'node:crypto';
+import { webcrypto, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 const worker=readFileSync(new URL('../worker/backup.js',import.meta.url),'utf8');
 const front=readFileSync(new URL('../public/pro-tools.js',import.meta.url),'utf8');
@@ -22,10 +22,12 @@ asset('e-pending','me',{name:'导入中',backupPending:'temp'});
 asset('f-other','other',{name:'其他账号'});
 function query(_env,sql,...args){const stmt=db.prepare(sql);return {all:async()=>({results:stmt.all(...args)}),first:async()=>stmt.get(...args)};}
 let reads=[];
-const bucket=()=>({async get(key){reads.push(key);const bytes=files.get(key);return bytes?{body:new Uint8Array(bytes)}:null}});
+const md5=bytes=>createHash("md5").update(bytes).digest("hex");
+let tamper=null;
+const bucket=()=>({async get(key){reads.push(key);const bytes=files.get(key);if(!bytes)return null;const obj={body:new Uint8Array(bytes),size:bytes.length,storedMD5:md5(bytes)};if(tamper)tamper(obj,key);return obj;}});
 class HttpError extends Error{constructor(status,message){super(message);this.status=status}}
 const shared={TextEncoder,TextDecoder,ReadableStream,Response,URL,URLSearchParams,Blob,Uint8Array,crypto:webcrypto,JSON,Buffer,AbortController,console,btoa};
-const ctx={...shared,query,bucket,json:Response.json.bind(Response),HttpError,encode64:x=>Buffer.from(x).toString('base64'),assetObjectKeys:row=>[row.original_key,row.preview_key,...(JSON.parse(row.body).hasThumbnail?[row.preview_key+'.thumb']:[])]};
+const ctx={...shared,query,bucket,mediaMD5:md5,json:Response.json.bind(Response),HttpError,encode64:x=>Buffer.from(x).toString('base64'),assetObjectKeys:row=>[row.original_key,row.preview_key,...(JSON.parse(row.body).hasThumbnail?[row.preview_key+'.thumb']:[])]};
 runInNewContext(worker+'\nglobalThis.runExport=exportLibraryBackup;',ctx);
 const orig=await (await ctx.runExport({},'me')).text();
 const legacyWithQuery=await ctx.runExport({},'me',new URL('https://allowed.test/api/library/backup?part=index'));
@@ -47,6 +49,13 @@ const ui={...shared,state:{user:{id:'me'}},uploadSession:new AbortController(),w
 const fn=front.slice(front.indexOf('async function downloadPagedLibraryBackup('),front.indexOf('async function libraryBackupDialog('));runInNewContext(fn+'\nglobalThis.go=downloadPagedLibraryBackup;',ui);
 const run=()=>ui.go({textContent:''},ui.uploadSession.signal);
 assert.equal(await run(),3);assert(lastFile.closed);assert.equal(filesWritten.at(-1).toString(),orig);assert.equal(apiCalls.filter(x=>x==='record').length,3);
+tamper=(obj,key)=>{if(key==='originals/a-deleted')obj.body[0]^=1};
+await assert.rejects(run,/校验值不一致/);assert(lastFile.aborted&&!lastFile.closed);
+tamper=(obj,key)=>{if(key==='previews/a-deleted.thumb')obj.body=obj.body.slice(0,-1)};
+await assert.rejects(run,/大小不一致/);assert(lastFile.aborted&&!lastFile.closed);
+tamper=(obj,key)=>{if(key==='previews/a-deleted')obj.storedMD5=''};
+await assert.rejects(run,/缺少有效/);assert(lastFile.aborted&&!lastFile.closed);
+tamper=null;
 files.delete('previews/a-deleted.thumb');await assert.rejects(run,/备份源文件缺失/);assert(lastFile.aborted&&!lastFile.closed);assert.equal(filesWritten.length,1);files.set('previews/a-deleted.thumb',Buffer.from('jpg-a-deleted'));
 change=url=>{if(url.searchParams.get('part')==='record'){db.exec("UPDATE atlas_assets SET revision=revision+1 WHERE id='a-deleted'");change=null}};
 await assert.rejects(run,/素材已变化/);assert(lastFile.aborted&&!lastFile.closed);

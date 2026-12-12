@@ -11,11 +11,17 @@ function paintUploadCollection(job,root){
  const select=root.querySelector('#uploadMode');if(select){select.value='collection';select.disabled=job.started||job.active||job.saving||job.items.some(i=>i.role||i.saved)}
  if(job.relatedAssetIdentity&&!job.collectionRoot){job.collectionRoot={identity:job.relatedAssetIdentity,name:job.items.find(i=>i.role)?.role.name||'当前集合'}}
  if(job.collectionRoot){picker.innerHTML='<p class="form-note">集合已创建：'+esc(job.collectionRoot.name)+'。继续添加的图片将作为子图保存；更换主图请在素材详情中操作。</p>';return}
- if(job.mainItem?.cancelled||job.mainItem?.cancelRequested){job.mainItem=null;job.mainNeedsSelection=true}
- const candidates=job.items.filter(i=>!i.cancelled&&!i.cancelRequested&&!i.saved);
+ if(job.mainItem&&!canPickUploadMain(job.mainItem)){job.mainItem=null;job.mainNeedsSelection=true}
+ const candidates=job.items.filter(canPickUploadMain);
  if(!job.mainItem&&!job.mainNeedsSelection&&candidates.length)job.mainItem=candidates[0];
  picker.innerHTML='<div class="prompt-heading"><h3>选择主图</h3><span class="form-note">'+(job.mainItem?'主图：'+esc(job.mainItem.role?.name||job.mainItem.name):'请从本批图片中选择一张')+'</span></div><p class="form-note">保存时沿用主图的灵感集，每张素材保留自己的名称；每张图片的标签、描述、提示词仍独立分析。只保存已上传成功的图片，未上传成功项可继续重试。</p><div class="upload-main-grid">'+job.items.slice(uploadWindow(job).start,uploadWindow(job).start+24).filter(item=>candidates.includes(item)).map(item=>{const n=job.items.indexOf(item),selected=job.mainItem===item;return '<button type="button" data-pick-upload-main="'+n+'" class="'+(selected?'is-selected':'')+'" aria-pressed="'+selected+'" '+(job.saving?'disabled':'')+'>'+(item.role?.imageUrl||item.previewUrl?'<img src="'+esc(item.role?.imageUrl||item.previewUrl)+'" alt="'+esc(item.name)+'">':'')+'<span>'+esc(item.role?.name||item.name)+'</span><small>'+(selected?'已选主图':'设为主图')+'</small></button>'}).join('')+'</div>';
- picker.querySelectorAll('[data-pick-upload-main]').forEach(button=>button.onclick=()=>{job.mainItem=job.items[Number(button.dataset.pickUploadMain)];job.mainNeedsSelection=false;paintUploadCollection(job,root)});
+ picker.querySelectorAll('[data-pick-upload-main]').forEach(button=>button.onclick=()=>{
+  const item=job.items[Number(button.dataset.pickUploadMain)];
+  if(!currentUpload(job)||job.saving||job.collectionRoot||!canPickUploadMain(item))return;
+  job.mainItem=item;job.mainNeedsSelection=false;
+  if(writeTaskReceipt(job)===false)toast("主图已选择，无法在本机记录，请先保存集合再关闭");
+  paintUploadCollection(job,root);
+ });
  // Saving a collection is a batch action; avoid suggesting that a child can be saved independently.
  root.querySelectorAll('[data-task-save]').forEach(button=>{button.textContent='保存集合';button.title='统一保存本批已上传的图片到一个集合'});
 }
@@ -147,59 +153,105 @@ async function backupFingerprint(file) {
  return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
 }
 
-async function downloadPagedLibraryBackup(progress, signal, offerDownload, direct=false) {
+async function downloadPagedLibraryBackup(progress, signal, offerDownload, direct=false, control=null) {
  const filename='atlas-library-'+new Date().toISOString().replace(/:/g,'-')+'.atlas';
  const owner=state.user.id, session=uploadSession;
  const options={method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'X-Atlas-Owner':owner}};
  const blobParts=[];
  let file;
- async function request(parameters) {
-  if(session.signal.aborted || state.user?.id!==owner)throw new Error('账号已变化');
-  const url='/api/library/backup?'+new URLSearchParams(parameters);
-  let response=await fetch(url,options);
-  if(response.status===428){
-   signal.throwIfAborted();session.signal.throwIfAborted();
-   await confirmAccountPassword("完整备份包含所有原图");
-   signal.throwIfAborted();session.signal.throwIfAborted();
-   response=await fetch(url,options);
-  }
-  if(!response.ok)throw new Error(response.status===409?'导出期间素材已变化，请重新下载':'无法读取备份数据（HTTP '+response.status+'）');
-  return response;
+ function guard(){
+  signal.throwIfAborted();
+  if(session.signal.aborted||session!==uploadSession||state.user?.id!==owner)throw new Error('账号已变化');
  }
- const index=()=>savedDriveIndex(async after=>(await request({part:'index',after})).json());
- async function write(part){if(file)await file.write(part);else blobParts.push(part)}
+ async function checkpoint(){
+  guard();
+  if(control)await control.wait();
+  guard();
+ }
+ // Retry only the read and validation. Never repeat an output write or mix library revisions.
+ async function request(parameters,decode,stage='读取备份清单'){
+  const url='/api/library/backup?'+new URLSearchParams(parameters);
+  let verified=false;
+  for(let retry=0;;){
+   await checkpoint();
+   const timed=typeof AbortSignal!=='undefined'&&AbortSignal.any&&AbortSignal.timeout;
+   const attempt=timed?AbortSignal.any([signal,AbortSignal.timeout(90000)]):signal;
+   let response;
+   try{
+    response=await fetch(url,{...options,signal:attempt});
+    guard();
+    if(response.ok){
+     const value=await decode(response);
+     await checkpoint();
+     return value;
+    }
+   }catch(error){
+    guard();
+    if(!control||!['TypeError','TimeoutError','NetworkError','AbortError','SyntaxError'].includes(error.name))throw error;
+    response=null;
+   }
+   const status=response?.status;
+   if(response?.body?.cancel)await response.body.cancel().catch(()=>{});
+   if(status===428&&!verified){
+    verified=true;
+    await confirmAccountPassword("完整备份包含所有原图");
+    continue;
+   }
+   if(status===409)throw new Error('导出期间素材已变化，请重新下载');
+   const message=stage+'失败'+(status?'（HTTP '+status+'）':'，请检查网络或网盘文件');
+   if(!control||status&&![408,429,500,502,503,504].includes(status))throw new Error(message);
+   if(retry<2){
+    const waitSeconds=Number(response?.headers?.get?.('Retry-After'));
+    const delay=waitSeconds>0?Math.min(60000,waitSeconds*1000):[1000,3000][retry];
+    progress.textContent=message+'，正在重试 '+(++retry)+' / 2';
+    await control.delay(delay);
+   }else{
+    control.pause(message);
+    retry=0;
+   }
+  }
+ }
+ const index=()=>savedDriveIndex(after=>request({part:'index',after},r=>r.json()));
+ async function write(part){guard();if(file)await file.write(part);else blobParts.push(part)}
  const signature=async text=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))));
  try{
   if(!direct && !window.atlasDesktop && typeof window.showSaveFilePicker==='function'){
    let handle;
    try { handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'素材库完整备份',accept:{'application/octet-stream':['.atlas']}}]}); }
    catch(error) {
-    // Respect cancellation. Some Chromium hosts expose an unusable picker.
     if(error.name==='AbortError')throw error;
    }
+   guard();
    if(handle)file=await handle.createWritable();
   }
-  signal.throwIfAborted();
+  guard();
   progress.textContent=file?'正在读取素材清单…':'正在读取素材清单，校验完成后可保存文件。';
-  const header=await (await request({part:'header'})).text();
+  const header=await request({part:'header'},r=>r.text());
   const meta=JSON.parse(header);if(meta.format!=='atlas-library-backup'||meta.version!==1||!header.endsWith('\n'))throw new Error('备份头信息无效');
   const rows=await index();await write(header);
   let after='',count=0;
   for(const [id,revision] of rows){
-   progress.textContent='正在读取并校验第 '+(count+1)+' / '+rows.length+' 张'+(file?'':'，完成后可保存文件');
-   const response=await request({part:'record',after,id,revision:String(revision)});
-   const blob=await response.blob(),text=await blob.text(),item=JSON.parse(text);
-   if(!text.endsWith('\n')||item.data?.identity!==id||item.checksum!==await signature(JSON.stringify(item.data)))throw new Error('素材文件校验失败');
-   await write(blob);after=id;count++;progress.textContent='已校验 '+count+' / '+rows.length+' 张';
+   await checkpoint();
+   const stage='读取第 '+(count+1)+' / '+rows.length+' 张';
+   progress.textContent='正在'+stage+(file?'':'，完成后可保存文件');
+   const blob=await request({part:'record',after,id,revision:String(revision)},async response=>{
+    const data=await response.blob(),text=await data.text(),item=JSON.parse(text);
+    if(!text.endsWith('\n')||item.data?.identity!==id||item.checksum!==await signature(JSON.stringify(item.data)))throw new Error('第 '+(count+1)+' 张素材文件校验失败');
+    return data;
+   },stage);
+   await write(blob);after=id;count++;
+   progress.textContent='已校验 '+count+' / '+rows.length+' 张';
+   control?.mark(count,rows.length);
   }
+  await checkpoint();
   progress.textContent='正在核对备份清单…';
-  const finalHeader=await (await request({part:'header',check:'1'})).text(), finalIndex=await index();
+  const finalHeader=await request({part:'header',check:'1'},r=>r.text()), finalIndex=await index();
   if(finalHeader!==header||JSON.stringify(finalIndex)!==JSON.stringify(rows))throw new Error('导出期间素材已变化，请重新下载');
-  signal.throwIfAborted();if(session.signal.aborted||state.user?.id!==owner)throw new Error('账号已变化');
+  await checkpoint();
+  control?.finish();
   await write(JSON.stringify({end:true,count})+'\n');
+  guard();
   if(file){await file.close();file=null}else{
-   signal.throwIfAborted();
-   if(session.signal.aborted || state.user?.id!==owner)throw new Error('账号已变化');
    const href=URL.createObjectURL(new Blob(blobParts,{type:'application/octet-stream'}));
    const link=document.createElement('a');link.href=href;link.download=filename;
    if(offerDownload)offerDownload(link,count);
@@ -207,6 +259,44 @@ async function downloadPagedLibraryBackup(progress, signal, offerDownload, direc
   }
   return count;
  }finally{if(file)await file.abort().catch(()=>{})}
+}
+
+// Keep verified progress in this dialog only. No image data in persistent browser storage.
+function backupExportControls(progress,cancel,signal){
+ const button=document.createElement('button');
+ button.type='button';button.textContent='暂停导出';cancel.before(button);
+ let paused=false,waiter=null,summary='',reason='';
+ const status=()=>{progress.textContent=[reason,'已暂停',summary,'请保留此窗口，点击「继续导出」从断点继续。'].filter(Boolean).join(' · ')};
+ function pause(message=''){
+  paused=true;reason=message;button.textContent='继续导出';status();
+ }
+ function sleep(ms){
+  signal.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+   let timer;
+   function wake(){
+    if(timer!==undefined)clearTimeout(timer);
+    signal.removeEventListener('abort',wake);
+    waiter=null;
+    if(signal.aborted)reject(signal.reason);else resolve();
+   }
+   waiter=wake;
+   signal.addEventListener('abort',wake,{once:true});
+   if(ms!==undefined)timer=setTimeout(wake,ms);
+  });
+ }
+ button.onclick=()=>{
+  if(!paused){pause();return}
+  paused=false;button.textContent='暂停导出';progress.textContent='正在继续导出…';
+  waiter?.();
+ };
+ return {
+  pause,delay:sleep,
+  mark(n,total){summary='已校验 '+n+' / '+total+' 张'},
+  async wait(){while(paused){status();await sleep()}},
+  finish(){button.remove();cancel.disabled=true},
+  remove(){button.remove()}
+ };
 }
 
 async function savedDriveIndex(readPage) {
@@ -305,18 +395,20 @@ async function libraryBackupDialog(){
   const run=new AbortController(),stop=()=>run.abort();
   dialog?.addEventListener('close',stop,{once:true});
   const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消导出';cancel.onclick=stop;progress.before(cancel);
+  const control=backupExportControls(progress,cancel,run.signal);
   session.signal.addEventListener('abort',stop,{once:true});
   exportButton.disabled=direct.disabled=input.disabled=close.disabled=true;
   errorBox.textContent='';progress.textContent='正在准备备份…';
   try{
-   const count=await downloadPagedLibraryBackup(progress,run.signal,offerDownload,event.currentTarget===direct);
+   const count=await downloadPagedLibraryBackup(progress,run.signal,offerDownload,event.currentTarget===direct,control);
    if(!available)progress.textContent='已保存 '+count+' 张';
   }catch(error){
    if(error.name==='AbortError')progress.textContent='导出已取消';
    else errorBox.textContent='导出失败。'+error.message+(direct.hidden?'':' 可尝试普通下载。');
   }finally{
    session.signal.removeEventListener('abort',stop);dialog?.removeEventListener('close',stop);
-   cancel.remove();exportButton.disabled=direct.disabled=input.disabled=close.disabled=false;
+   control.remove();cancel.remove();
+   if(session===uploadSession&&progress.isConnected)exportButton.disabled=direct.disabled=input.disabled=close.disabled=false;
   }
  };
  const discard=document.createElement('button'),again=document.createElement('button'),resume=document.createElement('button');

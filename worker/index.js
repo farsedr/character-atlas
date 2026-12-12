@@ -101,7 +101,7 @@ function assetObjectKeys(row){return [row.original_key,row.preview_key,...(JSON.
 function bodyRole(row){
  const r=JSON.parse(row.body),tags=(r.tags||[]).filter(t=>dimensions().includes(t.dimension));
  const id=r.relatedAssetIdentity||r.uploadDraft&&r.uploadMode==="collection"?"collection":publicId(row.display_number);
- return {id,identity:row.id,uploadDraft:!!r.uploadDraft,cancelPending:!!r.cancelPending,uploadBatch:r.uploadBatch||"",...(r.uploadRequestId?{uploadRequestId:r.uploadRequestId}:{}),relatedAssetIdentity:r.relatedAssetIdentity||"",uploadAutoAnalyze:!!r.uploadAutoAnalyze,uploadSettings:r.uploadSettings||{},uploadMode:r.uploadMode||"independent",analysisStarted:r.analysisStarted||0,analysisError:r.analysisError||"",name:r.name,description:r.description||"",tags,classification:classify(tags),projectNames:r.projectNames||[r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组"],projectIds:r.projectIds||[r.projectId].filter(Boolean),projectId:r.projectId||"",projectName:r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组",generationPrompt:r.generationPrompt||"",groupingMode:r.groupingMode||((r.projectName&&r.projectName!=="未分组")?"manual":"ai"),namingMode:r.namingMode||"original",width:r.width||0,height:r.height||0,analysisStatus:r.analysisStatus||"",analysisResult:r.analysisResult,analysisLocks:r.analysisLocks||[],visualHash:r.visualHash||"",revision:row.revision,createdAt:row.created_at,deletedAt:row.deleted_at,purgePending:!!r.purgePending,imageUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision,thumbnailUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision+(r.hasThumbnail?"&size=thumb":""),downloadUrl:"/api/assets/"+id+"/download?v="+row.id,filename:row.filename,size:row.size};
+ return {id,identity:row.id,uploadDraft:!!r.uploadDraft,cancelPending:!!r.cancelPending,uploadBatch:r.uploadBatch||"",...(r.uploadRequestId?{uploadRequestId:r.uploadRequestId}:{}),relatedAssetIdentity:r.relatedAssetIdentity||"",uploadAutoAnalyze:!!r.uploadAutoAnalyze,uploadSettings:r.uploadSettings||{},uploadMode:r.uploadMode||"independent",analysisStarted:r.analysisStarted||0,analysisError:r.analysisError||"",name:r.name,description:r.description||"",tags,classification:classify(tags),projectNames:r.projectNames||[r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组"],projectIds:r.projectIds||[r.projectId].filter(Boolean),projectId:r.projectId||"",projectName:r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组",generationPrompt:r.generationPrompt||"",groupingMode:r.groupingMode||((r.projectName&&r.projectName!=="未分组")?"manual":"ai"),namingMode:r.namingMode||"original",width:r.width||0,height:r.height||0,analysisStatus:r.analysisStatus||"",analysisResult:r.analysisResult,analysisLocks:r.analysisLocks||[],visualHash:r.visualHash||"",revision:row.revision,createdAt:row.created_at,deletedAt:row.deleted_at,purgePending:!!r.purgePending,...(row.deleted_at&&r.purgeError?{purgeError:r.purgeError}:{}),imageUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision,thumbnailUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision+(r.hasThumbnail?"&size=thumb":""),downloadUrl:"/api/assets/"+id+"/download?v="+row.id,filename:row.filename,size:row.size};
 }
 function classify(tags){return Object.fromEntries(dimensions().map(d=>[d,(d==="style"?styles.primary(tags):tags.find(t=>t.dimension===d)?.name)||"未标注"]))}
 function signature(bytes){if(bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10)return "image/png";if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return "image/jpeg";if(String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP")return "image/webp";return ""}
@@ -529,22 +529,59 @@ async function handleApi(request,env,url,ctx){
   }
   const result=await getDb(env).batch(statements);return json({ok:true,deleted:result.filter((_,i)=>i%2).reduce((n,r)=>n+(r.meta?.changes||0),0),collectionDeleted:result.filter((_,i)=>!(i%2)).reduce((n,r)=>n+(r.meta?.changes||0),0)});
  }
+ if(url.pathname==="/api/assets/purge-preview"&&request.method==="POST"){
+  const b=await request.json(),clear=b?.clear===true,items=clear?[]:b?.items;
+  if(!Array.isArray(items)||!clear&&!items.length||items.length>100||items.some(i=>typeof i?.identity!=="string"||!Number.isInteger(i.revision)))throw new HttpError(400,"请选择回收站素材");
+  const ids=JSON.stringify(items.map(i=>i.identity));
+  // Include separately recycled children as well, even when they are on another page.
+  const rows=(await query(env,"SELECT id AS identity,revision,json_extract(body,'$.name') AS name,json_extract(body,'$.relatedAssetIdentity') AS parent,json_extract(body,'$.deletedWithMain') AS linked FROM atlas_assets WHERE owner_id=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.cancelPending'),0)=0 AND COALESCE(json_extract(body,'$.backupPending'),'')=''"+(clear?"":" AND (id IN (SELECT value FROM json_each(?)) OR json_extract(body,'$.relatedAssetIdentity') IN (SELECT value FROM json_each(?)))")+" ORDER BY id",owner,...(clear?[]:[ids,ids])).all()).results;
+  const revisions=new Map(rows.map(row=>[row.identity,row.revision]));
+  if(items.some(i=>revisions.get(i.identity)!==i.revision))throw new HttpError(409,"回收站已变化，请刷新后重新选择");
+  return json({rows});
+ }
  if(url.pathname==="/api/assets/purge"&&request.method==="POST"){
- await requireRecent(env,user);
- const b=await request.json();if(b.deleteBaiduBackup!==undefined&&typeof b.deleteBaiduBackup!=="boolean")throw new HttpError(400,"网盘删除选项无效");if(!Array.isArray(b.items)||!b.items.length||b.items.length>25)throw new HttpError(400,"一次请选择1至25份素材");for(const i of b.items)if(typeof i.identity!=="string"||!Number.isInteger(i.revision))throw new HttpError(400,"删除参数无效");let deleted=0,failed=0;const errors=[];
- const removed=new Set();
- async function purgeItem(i){const row=await query(env,"UPDATE atlas_assets SET body=json_set(body,'$.purgePending',1),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL RETURNING *",i.identity,owner,i.revision).first();if(!row)return false;let localStarted=false;try{
-  if(!env.BAIDU_PRIMARY&&b.deleteBaiduBackup)await deleteBaiduBackup(env,owner,row);
-  const children=(await query(env,"SELECT * FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",owner,row.id).all()).results;
-  for(const child of children){if(!child.deleted_at){await query(env,"UPDATE atlas_assets SET deleted_at=?,revision=revision+1 WHERE id=? AND owner_id=? AND revision=?",new Date().toISOString(),child.id,owner,child.revision).run();child.revision++}if(!await purgeItem({identity:child.id,revision:child.revision}))throw new HttpError(409,"集合清理未完成，请重试")}
-  if((await query(env,"SELECT id FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",owner,row.id).first()))throw new HttpError(409,"集合已变化，请重试");
-  localStarted=true;for(const key of new Set(assetObjectKeys(row)))await bucket(env).delete(key);
-  if(!env.BAIDU_PRIMARY)await query(env,"DELETE FROM atlas_baidu_backups WHERE asset_id=? AND owner_id=?",row.id,owner).run();const r=await query(env,"DELETE FROM atlas_assets WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL",row.id,owner,row.revision).run();if(r.meta?.changes)removed.add(row.id);return !!r.meta?.changes;
- }catch(e){failed++;const message=e instanceof HttpError?e.message:"删除失败，请重新选择重试";errors.push({identity:row.id,error:message});await query(env,"UPDATE atlas_assets SET body=json_set("+(localStarted?"body":"json_remove(body,'$.purgePending')")+",'$.purgeError',?),revision=revision+1 WHERE id=? AND owner_id=? AND revision=?",message,row.id,owner,row.revision).run();await query(env,"UPDATE atlas_baidu_backups SET error=?,updated_at=? WHERE asset_id=? AND owner_id=?",message,new Date().toISOString(),row.id,owner).run();return false}}
- for(const i of b.items)await purgeItem(i);
- deleted=b.items.filter(i=>removed.has(i.identity)).length;
- if(removed.size)await logSecurity(env,owner,"purge",request);
- return json({deleted,collectionDeleted:removed.size-deleted,failed,errors});
+  await requireRecent(env,user);
+  const b=await request.json();
+  if(b.deleteBaiduBackup!==undefined&&typeof b.deleteBaiduBackup!=="boolean")throw new HttpError(400,"网盘删除选项无效");
+  if(!Array.isArray(b.items)||!b.items.length||b.items.length>25)throw new HttpError(400,"一次请选择1至25份素材");
+  for(const i of b.items)if(typeof i?.identity!=="string"||!Number.isInteger(i.revision))throw new HttpError(400,"删除参数无效");
+  const selected=new Map(b.items.map(i=>[i.identity,i])),removed=new Set(),errors=[],changed=[];
+  async function purgeItem(i){
+   if(removed.has(i.identity))return true;
+   const row=await query(env,"UPDATE atlas_assets SET body=json_set(body,'$.purgePending',CASE WHEN json_extract(body,'$.purgePending') THEN 2 ELSE 1 END),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.cancelPending'),0)=0 AND COALESCE(json_extract(body,'$.backupPending'),'')='' RETURNING *",i.identity,owner,i.revision).first();
+   if(!row){changed.push(i.identity);return false}
+   let storageStarted=JSON.parse(row.body).purgePending===2;
+   try{
+    // Exact plans process each confirmed row once, children first. Never expand
+    // a pending request to include a child created after the user confirmed.
+    if(!b.exact){
+     const children=(await query(env,"SELECT id,revision,deleted_at FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",owner,row.id).all()).results;
+     for(const child of children){
+      if(!child.deleted_at||!await purgeItem({identity:child.id,revision:child.revision}))throw new HttpError(409,"集合清理未完成，请先处理剩余子图");
+     }
+    }
+    if(await query(env,"SELECT id FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=? LIMIT 1",owner,row.id).first())throw new HttpError(409,"仍有关联子图，已保留主图，请核对回收站");
+    if(!env.BAIDU_PRIMARY&&b.deleteBaiduBackup)await deleteBaiduBackup(env,owner,row);
+    storageStarted=true;
+    for(const key of new Set(assetObjectKeys(row)))await bucket(env).delete(key);
+    if(!env.BAIDU_PRIMARY)await query(env,"DELETE FROM atlas_baidu_backups WHERE asset_id=? AND owner_id=?",row.id,owner).run();
+    const r=await query(env,"DELETE FROM atlas_assets WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL",row.id,owner,row.revision).run();
+    if(!r.meta?.changes){changed.push(row.id);return false}
+    removed.add(row.id);
+    return true;
+   }catch(e){
+    const message=e instanceof HttpError?e.message:"文件删除失败，请检查存储连接后重试";
+    const failed=await query(env,"UPDATE atlas_assets SET body=json_set("+(storageStarted?"body":"json_remove(body,'$.purgePending')")+",'$.purgeError',?),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? RETURNING revision",message,row.id,owner,row.revision).first();
+    if(!failed){changed.push(row.id);return false}
+    errors.push({identity:row.id,revision:failed.revision,error:message});
+    if(!env.BAIDU_PRIMARY)await query(env,"UPDATE atlas_baidu_backups SET error=?,updated_at=? WHERE asset_id=? AND owner_id=?",message,new Date().toISOString(),row.id,owner).run();
+    return false;
+   }
+  }
+  for(const i of selected.values())await purgeItem(i);
+  const deleted=[...removed].filter(id=>selected.has(id)).length;
+  if(removed.size)await logSecurity(env,owner,"purge",request);
+  return json({deleted,collectionDeleted:removed.size-deleted,failed:errors.length,errors,changed});
  }
  if(url.pathname==="/api/assets/restore"&&request.method==="POST"){
   const b=await request.json();if(typeof b.identity!=="string"||!Number.isInteger(b.revision))throw new HttpError(400,"恢复请求无效");
@@ -552,9 +589,10 @@ async function handleApi(request,env,url,ctx){
   if(restoring)await collectionMain(env,JSON.parse(restoring.body),owner);
   const linked=(await query(env,"SELECT id FROM atlas_assets WHERE owner_id=? AND json_extract(body,'$.deletedWithMain')=? AND COALESCE(json_extract(body,'$.purgePending'),0)<>0",owner,b.identity).all()).results;
   if(linked.length)throw new HttpError(409,"集合正在清理，无法恢复");
+  const noPendingChild="NOT EXISTS(SELECT 1 FROM atlas_assets c WHERE c.owner_id=? AND json_extract(c.body,'$.deletedWithMain')=? AND COALESCE(json_extract(c.body,'$.purgePending'),0)<>0)";
   const result=await getDb(env).batch([
-   query(env,"UPDATE atlas_assets SET deleted_at=NULL,body=json_remove(body,'$.deletedWithMain'),revision=revision+1 WHERE owner_id=? AND json_extract(body,'$.deletedWithMain')=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.purgePending'),0)=0 AND EXISTS(SELECT 1 FROM atlas_assets p WHERE p.id=? AND p.owner_id=? AND p.revision=? AND p.deleted_at IS NOT NULL AND COALESCE(json_extract(p.body,'$.purgePending'),0)=0 AND (COALESCE(json_extract(p.body,'$.relatedAssetIdentity'),'')<>'' OR ("+gapSQL+") IS NOT NULL))",owner,b.identity,b.identity,owner,b.revision,owner,owner),
-   query(env,"UPDATE atlas_assets SET display_number=CASE WHEN COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' THEN NULL ELSE ("+gapSQL+") END,deleted_at=NULL,revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.purgePending'),0)=0 AND (COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' OR ("+gapSQL+") IS NOT NULL)",owner,owner,b.identity,owner,b.revision,owner,owner)
+   query(env,"UPDATE atlas_assets SET deleted_at=NULL,body=json_remove(body,'$.deletedWithMain','$.purgeError'),revision=revision+1 WHERE owner_id=? AND json_extract(body,'$.deletedWithMain')=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.purgePending'),0)=0 AND EXISTS(SELECT 1 FROM atlas_assets p WHERE p.id=? AND p.owner_id=? AND p.revision=? AND p.deleted_at IS NOT NULL AND COALESCE(json_extract(p.body,'$.purgePending'),0)=0 AND (COALESCE(json_extract(p.body,'$.relatedAssetIdentity'),'')<>'' OR ("+gapSQL+") IS NOT NULL)) AND "+noPendingChild,owner,b.identity,b.identity,owner,b.revision,owner,owner,owner,b.identity),
+   query(env,"UPDATE atlas_assets SET display_number=CASE WHEN COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' THEN NULL ELSE ("+gapSQL+") END,deleted_at=NULL,body=json_remove(body,'$.purgeError'),revision=revision+1 WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NOT NULL AND COALESCE(json_extract(body,'$.purgePending'),0)=0 AND (COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' OR ("+gapSQL+") IS NOT NULL) AND "+noPendingChild,owner,owner,b.identity,owner,b.revision,owner,owner,owner,b.identity)
   ]);
   if(!result[1].meta?.changes)throw new HttpError(409,"素材已变化或编号用尽");
   const r=await query(env,"SELECT * FROM atlas_assets WHERE id=? AND owner_id=?",b.identity,owner).first();return json({role:bodyRole(r)});
