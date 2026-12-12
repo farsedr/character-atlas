@@ -17,6 +17,13 @@ const before=await detail(main);assert.equal((await call('/api/assets/batch-edit
 assert.equal((await call('/api/assets/batch-edit',{action:'addTags',items:[ref(main)],tags:main.tags},'POST',otherCookie)).status,404);
 await ok('/api/assets/batch-edit',{action:'replaceProjects',items:[ref(main)],projectNames:['新的归属']});main=await detail(main);child=await detail(child);assert.deepEqual(child.projectNames,['新的归属']);assert.equal(child.name,'集合');
 await ok('/api/assets/batch-edit',{action:'removeTags',items:[ref(second)],tags:[{dimension:'style',name:'测试风格'}]});second=await detail(second);assert.equal(second.tags.length,1);
+for(const action of ['addTags','removeTags']){
+ const old=[...second.tags.filter(t=>t.dimension!=='clothing'),{dimension:'clothing',name:'耳坠',groupName:'旧分类'}];
+ sql.prepare("UPDATE atlas_assets SET body=json_set(body,'$.tags',json(?)) WHERE id=?").run(JSON.stringify(old),second.identity);
+ await ok('/api/assets/batch-edit',{action,items:[ref(second)],tags:[{dimension:'clothing',name:'耳环'}]});
+ second=await detail(second);
+ assert.deepEqual(second.tags.filter(t=>t.dimension==='clothing').map(t=>t.name),action==='addTags'?['耳饰']:[]);
+}
 const path=r=>'/api/assets/'+r.id+'?v='+r.identity;
 main=(await ok(path(main),{...main,description:'已确认描述',generationPrompt:'已确认提示词',analysisLocks:['tags','description']},'PATCH')).role;
 const vocab=JSON.parse(fs.readFileSync('skills/image-analysis-taxonomy/taxonomy.json','utf8'));

@@ -45,7 +45,8 @@ async function batchEdit(request,env,owner){
  if(tags&&!tags.length)throw new HttpError(400,'请添加要修改的标签');
  if(!tags&&(!Array.isArray(b.projectNames)||!b.projectNames.length))throw new HttpError(400,'请选择灵感集');
  const changes=[];for(const row of rows){const role=JSON.parse(row.body);if(tags){
-  const keys=new Set(tags.map(t=>t.dimension+':'+normalize(t.name)));
+  const tagId=t=>t.dimension+':'+normalize(t.dimension==='theme'?t.name:tagTerms.get(t.dimension)?.canonical(t.name)??t.name);
+  const keys=new Set(tags.map(tagId));
   const family=styles.primary(tags),oldFamily=styles.primary(role.tags||[]);
   const adding=b.action==='addTags',detailOnly=styles.details(tags).length>0;
   const retained=(role.tags||[]).filter(t=>{
@@ -54,10 +55,10 @@ async function batchEdit(request,env,owner){
     if(!adding){
      if(family!==oldFamily)return true;
      if(!detailOnly)return false;
-     if(t.name===family)return true;
+     if(styles.canonical(t.name)===family)return true;
     }
    }
-   return !keys.has(t.dimension+':'+normalize(t.name));
+   return !keys.has(tagId(t));
   });
   role.tags=adding?[...retained,...tags]:retained;
   checkStyleSelection(role.tags);

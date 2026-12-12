@@ -98,8 +98,55 @@ function downloadName(row){const role=JSON.parse(row.body);let name=String(role.
 function labelStatements(env,tags,owner){const statements=[];for(let i=0;i<tags.length;i+=12){const group=tags.slice(i,i+12),values=group.flatMap(t=>[owner+"|"+t.dimension+":"+normalize(t.name),t.dimension,t.name,t.source,new Date().toISOString(),owner,tagGroup(SEED.taxonomy,t)]);statements.push(query(env,"INSERT OR IGNORE INTO atlas_labels (key,dimension,name,source,created_at,owner_id,group_name) VALUES "+group.map(()=>"(?,?,?,?,?,?,?)").join(","),...values))}return statements}
 async function persistLabels(env,tags,owner){const statements=labelStatements(env,tags,owner);if(statements.length)await getDb(env).batch(statements)}
 function assetObjectKeys(row){return [row.original_key,row.preview_key,...(JSON.parse(row.body).hasThumbnail?[row.preview_key+".thumb"]:[])]}
+// Model keys and saved library dimensions use different names.
+const analysisDimensionIds={subject:"theme",vibe:"mood",visual_age:"age",gender_presentation:"gender"};
+const reviewTerms=new Map();
+for(const [dimension,names] of Object.entries({
+ clothing:"耳饰 项链 发饰 无袖 长裙 旗袍 改良旗袍 汉服 抹胸 露背 镂空 风衣 毛衣 卫衣 T恤 蝴蝶结 发簪 步摇 发带 头纱 手镯 颈饰",
+ hairstyle:"长发 短发 中长发 中短发 超长发 超短发 盘发 半扎发 姬发式 侧边编发 法式刘海",
+ makeup:"腮红 雀斑 泪痣 卧蚕 眉妆 咬唇妆",
+ material:"珍珠 贝壳 羽绒 纱网 皮草"
+})){
+ const terms=tagTerms.get(dimension);
+ for(const name of names.split(" "))for(const word of terms.spellings(name))reviewTerms.set(word,{dimension,name});
+}
+// Match the longest literal first, e.g. 中长发 must not also trigger 长发.
+const reviewPattern=new RegExp([...reviewTerms.keys()].sort((a,b)=>b.length-a.length).map(word=>word.replace(/[.*+?^$(){}\[\]|\\]/g,"\\$&")).join("|"),"gu");
+const reviewAlternatives={
+ 长发:["短发","中短发","超短发"],短发:["长发","中长发","超长发"],
+ 半扎发:["盘发","古典盘发"],盘发:["半扎发"],汉服:["旗袍","改良旗袍"],旗袍:["汉服"],改良旗袍:["汉服"]
+};
+const moreSpecificTags={
+ 长发:["中长发","超长发"],短发:["中短发","超短发"],盘发:["古典盘发","低发髻"],
+ 旗袍:["改良旗袍"],汉服:["明制汉服","宋制汉服","改良汉服"],发饰:["发簪","步摇","发带","头冠"],
+ 长裙:["女巫长裙","精灵长裙"],颈饰:["项链"]
+};
+// Recalculate against the displayed fields (including manual edits and locks).
+// This is response metadata only. Never infer a tag from descriptive text.
+function reviewTagCoverage(role,tags){
+ const model=role.analysisResult.dimensions,byDimension=new Map(dimensions().map(id=>[id,new Set()]));
+ for(const t of tags)byDimension.get(t.dimension).add(tagTerms.get(t.dimension).canonical(t.name));
+ const skipped=new Set(Object.entries(model).filter(([,d])=>d?.primary==="not_applicable").map(([id])=>analysisDimensionIds[id]||id));
+ const missing_dimensions=dimensions().filter(id=>!skipped.has(id)&&!byDimension.get(id).size);
+ const possible_conflicts=[],possible_omissions=[],seen=new Set();
+ for(const field of [role.description||role.analysisResult.summary,role.generationPrompt]){
+  if(typeof field!=="string")continue;
+  for(const match of field.slice(0,12000).matchAll(reviewPattern)){
+   const {dimension,name}=reviewTerms.get(match[0]),selected=byDimension.get(dimension);
+   if(skipped.has(dimension)||seen.has(name)||selected.has(name)||moreSpecificTags[name]?.some(n=>selected.has(n)))continue;
+   const before=field.slice(Math.max(0,match.index-12),match.index),after=field.slice(match.index+match[0].length,match.index+match[0].length+8);
+   if(/(?:没有|看不到|未见|未戴|未穿|未佩戴|不戴|不穿|不含|不露|无(?!袖)|避免|看不清|不确定|可能|疑似)[^，。；、\n]{0,7}$/.test(before)||/^(?:不可见|不明显|不清晰|无法判断|白色|色|光泽)/.test(after))continue;
+   seen.add(name);
+   const existing=reviewAlternatives[name]?.find(t=>selected.has(t));
+   if(existing)possible_conflicts.push({dimension,name,existing});
+   else possible_omissions.push({dimension,name});
+  }
+ }
+ return {missing_dimensions,possible_omissions,possible_conflicts};
+}
 function bodyRole(row){
  const r=JSON.parse(row.body),tags=(r.tags||[]).filter(t=>dimensions().includes(t.dimension));
+ if(r.analysisResult?.dimensions&&r.analysisResult.analysis_quality&&typeof r.analysisResult.analysis_quality==="object")r.analysisResult.analysis_quality.tag_review=reviewTagCoverage(r,tags);
  const id=r.relatedAssetIdentity||r.uploadDraft&&r.uploadMode==="collection"?"collection":publicId(row.display_number);
  return {id,identity:row.id,uploadDraft:!!r.uploadDraft,cancelPending:!!r.cancelPending,uploadBatch:r.uploadBatch||"",...(r.uploadRequestId?{uploadRequestId:r.uploadRequestId}:{}),relatedAssetIdentity:r.relatedAssetIdentity||"",uploadAutoAnalyze:!!r.uploadAutoAnalyze,uploadSettings:r.uploadSettings||{},uploadMode:r.uploadMode||"independent",analysisStarted:r.analysisStarted||0,analysisError:r.analysisError||"",name:r.name,description:r.description||"",tags,classification:classify(tags),projectNames:r.projectNames||[r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组"],projectIds:r.projectIds||[r.projectId].filter(Boolean),projectId:r.projectId||"",projectName:r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组",generationPrompt:r.generationPrompt||"",groupingMode:r.groupingMode||((r.projectName&&r.projectName!=="未分组")?"manual":"ai"),namingMode:r.namingMode||"original",width:r.width||0,height:r.height||0,analysisStatus:r.analysisStatus||"",analysisResult:r.analysisResult,analysisLocks:r.analysisLocks||[],visualHash:r.visualHash||"",revision:row.revision,createdAt:row.created_at,deletedAt:row.deleted_at,purgePending:!!r.purgePending,...(row.deleted_at&&r.purgeError?{purgeError:r.purgeError}:{}),imageUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision,thumbnailUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision+(r.hasThumbnail?"&size=thumb":""),downloadUrl:"/api/assets/"+id+"/download?v="+row.id,filename:row.filename,size:row.size};
 }
@@ -317,7 +364,6 @@ function validatedAnalysis(parsed){
  const text=(v,max=240)=>typeof v==="string"?v.trim().slice(0,max):"";
  const strings=(v,max=12)=>Array.isArray(v)?v.map(x=>text(x)).filter(Boolean).slice(0,max):[];
  const synonyms={"高冷":"清冷","仙女感":"仙气","仙气飘飘":"仙气","电影感":"电影摄影","CG感":"游戏CG","高贵感":"高贵","朦朦胧胧":"朦胧"};
- const map={subject:"theme",vibe:"mood",visual_age:"age",gender_presentation:"gender"};
  for(const spec of ANALYSIS_TAXONOMY.dimensions){
   const d=parsed.dimensions[spec.id];if(!d)fail("缺少 "+spec.name+"（"+spec.id+"）");
   const actual=v=>v===undefined?"缺失":v===null?"null":Array.isArray(v)?"数组":typeof v==="string"?"字符串":typeof v==="number"?"数字":typeof v==="boolean"?"布尔值":"对象";
@@ -331,6 +377,12 @@ function validatedAnalysis(parsed){
   if(d.secondary.length>(spec.id==="style"?5:spec.id==="subject"?6:shape.properties.secondary.maxItems)||d.evidence.length>shape.properties.evidence.maxItems)fail(spec.id+" 的辅助标签或证据数量超过上限");
   if(d.secondary.some(v=>["unknown","not_applicable"].includes(v.trim())))fail(spec.id+".secondary 不能包含未知或不适用标记");
   const evidence=strings(d.evidence,12);let secondary=strings(d.secondary,12);
+  if(spec.id==="gender_presentation"&&["无法判断","不适用","无明显性别线索"].includes(primary)){
+   const value=primary==="不适用"?"not_applicable":"unknown";
+   result[spec.id]={primary:value,secondary:[],confidence:value==="unknown"?0:1,evidence,uncertain:value==="unknown",status:value};
+   if(value==="unknown")missing.push(spec.id);
+   continue;
+  }
   const sentinel=primary==="unknown"||primary==="not_applicable";
   if(sentinel){if(secondary.length||primary==="unknown"&&(d.confidence!==0||!d.uncertain)||primary==="not_applicable"&&(d.confidence!==1||d.uncertain))fail();if(primary==="unknown")missing.push(spec.id)}
   else if(d.confidence>=.65&&!evidence.length)throw new HttpError(502,"模型标签缺少视觉判断依据，请重试");
@@ -349,7 +401,7 @@ function validatedAnalysis(parsed){
     continue;
    }
   }
-  const dimension=map[spec.id]||spec.id;
+  const dimension=analysisDimensionIds[spec.id]||spec.id;
   const canonical=name=>tagTerms.get(dimension)?.canonical(synonyms[name]||name)||synonyms[name]||name;
   if(!sentinel){
    primary=Array.isArray(primary)?[...new Set(primary.map(canonical))]:canonical(primary);
@@ -408,7 +460,10 @@ async function saveAnalysis(env,row,owner,parsed,source,options={}){
  const saved=JSON.parse(row.body),analysis=validatedAnalysis(parsed),main=await collectionMain(env,JSON.parse(row.body),owner);
   const candidates=await canonicalTags(env,analysis.tags,"ai",owner),chosenStyle=styles.primary(candidates);
   const accepted=candidates.filter(t=>t.dimension!=="style"||!chosenStyle||t.groupName===chosenStyle).map(t=>({...t,...Object.fromEntries(Object.entries(analysis.tags.find(p=>p.dimension===t.dimension&&normalize(p.name)===normalize(t.name))||{}).filter(([k])=>["confidence","evidence","status","primary"].includes(k)))}));
-  const existing=(saved.tags||[]).filter(t=>dimensions().includes(t.dimension)&&t.source!=="ai"),merged=main&&!options.preview&&!options.fields?accepted:mergeAnalysisTags(existing,accepted);if(merged.length>120)throw new HttpError(400,"合并后标签超过120个");
+  const existing=(saved.tags||[]).filter(t=>dimensions().includes(t.dimension)&&t.source!=="ai");
+  // A direct collection analysis replaces legacy inherited tags but keeps visually reviewed additions.
+  const prior=main&&!options.preview&&!options.fields?existing.filter(t=>t.reviewed===true):existing;
+  const merged=mergeAnalysisTags(prior,accepted);if(merged.length>120)throw new HttpError(400,"合并后标签超过120个");
   const shortName=typeof parsed.shortName==="string"?parsed.shortName.trim():"";
   if(saved.namingMode==="ai"&&!(saved.analysisLocks||[]).includes("name")&&!/^[\u3400-\u9fff]{1,4}$/.test(shortName))throw new HttpError(502,"模型命名须为1至4个汉字，原素材名已保留，可重试");
   const generatedPrompt=typeof parsed.imagePrompt==="string"&&/[\u3400-\u9fff]/.test(parsed.imagePrompt)?parsed.imagePrompt.trim().slice(0,12000):chinesePrompt(analysis);

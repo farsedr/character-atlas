@@ -61,6 +61,7 @@ assert.equal((await ok(searchUrl('',{theme:'东方古风',style:'半写实风'})
 // Seed old data directly so today's PATCH normalization cannot add missing groups
 // or replace an old style alias before the filter runs.
 const legacyTags=[
+ {dimension:'clothing',name:'耳坠',groupName:'旧分类'},
  {dimension:'style',name:'照片写实'},
  {dimension:'clothing',name:'旗袍',groupName:'传统与国风'},
  {dimension:'clothing',name:'修仙/仙侠服饰',groupName:'幻想与二次元'},
@@ -98,6 +99,7 @@ assert.equal((await ok(searchUrl('',{style:'半写实风',hairstyle:'头发长�
 // Old records must match new filters. Old clients must still find canonical records.
 const verifyAliases=async()=>{
  for(const [id,group,term,oldGroup,oldTerm] of [
+  ['clothing','款式配饰','耳饰','款式与配饰','耳环'],
   ['clothing','传统服饰','旗袍','传统与国风','旗袍'],
   ['clothing','幻想服装','仙侠服饰','幻想与二次元','修仙/仙侠服饰'],
   ['hairstyle','扎发披发','半扎发','束发与披发','半束发'],
@@ -113,7 +115,8 @@ const verifyAliases=async()=>{
  }
 };
 await verifyAliases();
-child=(await ok(route(child),{...child,tags:[...legacyTags,{dimension:'makeup',name:'自然妆'}]},'PATCH')).role;
+child=(await ok(route(child),{...child,tags:[...legacyTags,{dimension:'makeup',name:'自然妆'},{dimension:'clothing',name:'耳环'}]},'PATCH')).role;
+assert.deepEqual(child.tags.filter(t=>t.name.startsWith('耳')).map(t=>t.name),['耳饰']);
 assert.deepEqual(child.tags.filter(t=>t.dimension==='makeup').map(t=>t.name),['自然妆']);
 assert(child.tags.some(t=>t.name==='半扎发'&&t.groupName==='扎发披发'));
 assert(child.tags.some(t=>t.name==='仙侠服饰'&&t.groupName==='幻想服装'));

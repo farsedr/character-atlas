@@ -14,6 +14,29 @@ const tagGroupRules={
  };
 
 const tagGroupDefaults={theme:"主题类型",form:"造型特征",material:"材料质感",proportion:"结构比例",mood:"视觉气质",age:"外观阶段",era:"时代背景",gender:"角色设定",clothing:"服装类型",hairstyle:"发型发色",makeup:"妆容细节"};
+// Additional model vocabulary is searchable even for older images with a stale
+// group. Only an owner's registered terms enter that owner's filter menu.
+const tagModelGroups={
+ clothing:{
+  "日常礼服":"家居服、睡衣、商务装、正装、礼服、婚礼服、舞台服、户外服、Polo衫、夹克、大衣、羽绒服、皮衣、牛仔外套、棒球夹克、工装夹克、长裤、西裤、牛仔裤、工装裤、运动裤、短裤、热裤、半身裙、百褶裙、包臀裙、A字裙、吊带裙、抹胸裙、鱼尾裙、公主裙、连体裤",
+  "传统服饰":"宗教服、仪式服、民族服、历史服、曲裾、直裾、齐胸襦裙、齐腰襦裙、褙子、袄裙、比甲、僧袍、武侠服、宫廷服、帝王服、官服、飞鱼服风、古风礼服、敦煌服饰、长衫、和服、浴衣、狩衣、忍者服、武士服、韩服、韩式宫廷服、希腊长袍、罗马托加、中世纪长袍、骑士装、文艺复兴服饰、巴洛克服饰、洛可可礼服、摄政时期服饰、维多利亚服饰、爱德华时代服饰、宫廷礼服、宫廷、民族",
+  "职业制服":"工作服、制服、军装、防护服、军官礼服",
+  "幻想服装":"战斗服、铠甲、幻想服、科幻服、仙侠服、东方幻想礼服",
+  "潮流穿搭":"哥特礼服、极简、奢华、复古、学院、街头、嘻哈、朋克、哥特、Emo、Grunge、哥特洛丽塔、甜系洛丽塔、古典洛丽塔、Y2K、辣妹、甜酷、机能、工装、军事、户外、Old Money、Quiet Luxury、波西米亚、牛仔西部、未来主义、赛博朋克、蒸汽朋克、废土",
+  "款式配饰":"Bodysuit、紧身、修身、合体、宽松、Oversize、茧型、A字型、H型、X型、沙漏型、直筒型、层叠型、不对称型、圆领、V领、方领、一字领、船领、立领、翻领、西装领、娃娃领、深V、交领、短袖、五分袖、七分袖、长袖、灯笼袖、喇叭袖、水袖、紧袖、飘袖、单袖、超短、短款、及膝、中长、长款、拖地、高开衩、前短后长、鱼尾、蓬裙、单肩、露腰、露腹、露腿、透视、刺绣、印花、提花、蕾丝、荷叶边、褶皱、珠片、亮片、水钻、珍珠、宝石、铆钉、金属链、流苏、羽毛、毛边、绑带、束带、胸针、徽章、绳结、中国结、盘扣、王冠、皇冠、冕冠、发冠、钗、发夹、帽子、贝雷帽、礼帽、棒球帽、头盔、额饰、花环、光环、项圈、Choker、胸链、手链、臂环、戒指、腰链、脚链、腰带、护腕、护肩、披肩、围巾、面具、眼镜、墨镜、背包、手提包、腰包、武器挂件"
+ },
+ mood:{
+  "温柔治愈":"柔和、柔美、亲和、温暖、纯净、无害感、邻家感、高贵、华贵、奢华、贵族感、王室感、精致、雍容、成熟、自然、生活感",
+  "清冷沉静":"克制、冷淡、孤高、清贵、禁欲、厌世、淡漠、松弛、禅意",
+  "活泼灵动":"可爱、萌、元气、少女感、少年感、童趣",
+  "英气威严":"庄重、帅气、利落、强势、霸气、凌厉、果断、英勇、战士感、军事、自由、冒险",
+  "浪漫梦幻":"古典、灵性、神圣、超凡、朦胧、幻觉感、超现实、不真实感、性感、魅惑、风情、冶艳、野性性感、文艺、诗意、怀旧、复古",
+  "神秘暗黑":"幽玄、阴郁、哥特、邪魅、邪恶、危险、阴森、恐怖、诡异、疯狂、病态、末日感",
+  "未来科技":"科技感、未来感、赛博感、机械感、人工感、数字感、冷科技、实验感、非人感、工业",
+  "职业气质":"专业、商务、学术、职场",
+  "潮流个性":"街头、潮流、运动、朋克、叛逆"
+ }
+};
 // Index only the shipped vocabulary. Per-owner labels never enter this cache.
 const tagCatalogs=new WeakMap();
 function tagKey(name){return name.normalize("NFKC").trim().toLowerCase()}
@@ -37,11 +60,26 @@ function tagCatalog(spec){
  const canonical=name=>names.get(tagKey(name))||name;
  for(const [alias,name] of Object.entries(spec.groupAliases||{}))add(alias,name);
  for(const [alias,name] of Object.entries(spec.aliases||{}))add(alias,canonical(name));
+ const children=new Map(spec.groups.map(g=>[g.name,[...g.values]]));
+ for(const [parent,list] of Object.entries(tagModelGroups[spec.id]||{})){
+  if(!children.has(parent)){
+   add(parent,parent);
+   groups.set(parent,parent);
+   children.set(parent,[]);
+  }
+  for(const name of list.split("、")){
+   // A model term may have since become a built-in detail or alias.
+   if(groups.has(canonical(name)))continue;
+   add(name,name);
+   groups.set(name,parent);
+   children.get(parent).push(name);
+  }
+ }
  const family=name=>groups.get(canonical(name))||"";
  const spellings=name=>[...(variants.get(name)||[name])];
  const contains=(name,q)=>spellings(name).some(n=>tagKey(n).includes(q));
  const known=[...variants.values()].flatMap(words=>[...words]);
- catalog={canonical,family,spellings,contains,known};
+ catalog={canonical,family,spellings,contains,known,children};
  tagCatalogs.set(spec,catalog);
  return catalog;
 }
@@ -88,7 +126,14 @@ function galleryGroups(spec,labels=[]){
  const terms=tagCatalog(spec),groups=new Map(spec.groups.map(g=>[g.name,new Set(g.values)]));
  if(spec.id!=="theme"){
   for(const tag of labels){
-   if(tag.dimension!==spec.id||terms.family(tag.name))continue;
+   if(tag.dimension!==spec.id)continue;
+   const name=terms.canonical(tag.name),family=terms.family(name);
+   if(family){
+    if(family===name)continue;
+    if(!groups.has(family))groups.set(family,new Set());
+    groups.get(family).add(name);
+    continue;
+   }
    const supplied=terms.canonical(tag.groupName||tag.group_name||"");
    const inferred=traitFilters.includes(spec.id)&&tagGroupRules[spec.id].find(([pattern])=>pattern.test(tag.name))?.[1];
    const group=groups.get(supplied)||inferred&&groups.get(terms.canonical(inferred));
@@ -107,7 +152,8 @@ function galleryCriterion(taxonomy,key,value,labels){
  if(dim!=="theme"||!detail)value=terms.canonical(value);
  const parent=!detail&&nestedFilters.includes(dim)&&galleryGroups(spec,labels).find(g=>g.name===value);
  const groupNames=parent?terms.spellings(parent.name):[];
- const names=parent?[...groupNames,...parent.values.flatMap(terms.spellings)]:terms.spellings(value);
+ const children=parent&&new Set([...terms.children.get(parent.name),...parent.values]);
+ const names=parent?[...groupNames,...[...children].flatMap(terms.spellings)]:terms.spellings(value);
  return {dim,group:parent?parent.name:null,groupNames,names};
 }
 // One clause per required feature. The terms within a clause are alternatives.
@@ -126,7 +172,7 @@ function galleryFeature(dim,parent,name){
  }
  if(dim==="makeup"&&parent==="眼妆彩绘")return name;
  if(dim==="makeup"&&parent==="底妆唇色")return name.endsWith("唇")?"唇色":name;
- if(dim==="hairstyle"&&parent==="刘海分缝")return name.endsWith("分")?"分缝":"刘海";
+ if(dim==="hairstyle"&&parent==="刘海分缝")return name==="姬发式"?name:name.endsWith("分")?"分缝":"刘海";
  return parent;
 }
 function galleryFilterClauses(taxonomy,filters,labels=[]){
@@ -175,10 +221,10 @@ function galleryKeywords(taxonomy,query){
  if(!q)return criteria;
  for(const spec of taxonomy){
   const terms=tagCatalog(spec),names=[],groupNames=[];
-  for(const group of spec.groups){
-   const hit=terms.contains(group.name,q);
-   if(hit)groupNames.push(...terms.spellings(group.name));
-   for(const name of group.values)if(hit||terms.contains(name,q))names.push(...terms.spellings(name));
+  for(const [parent,children] of terms.children){
+   const hit=terms.contains(parent,q);
+   if(hit)groupNames.push(...terms.spellings(parent));
+   for(const name of children)if(hit||terms.contains(name,q))names.push(...terms.spellings(name));
   }
   if(names.length||groupNames.length)criteria.push({dim:spec.id,names:[...groupNames,...names],groupNames});
  }

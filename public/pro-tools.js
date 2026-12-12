@@ -30,9 +30,18 @@ function wireAnalysisLocks(role){
 }
 function selectedAnalysisLocks(){return [...document.querySelectorAll('[data-analysis-lock]:checked')].map(el=>el.dataset.analysisLock)}
 function fieldText(role,key){if(key==='projects')return roleProjects(role).join('、');if(key==='tags')return (role.tags||[]).map(t=>(ATLAS.taxonomy.find(d=>d.id===t.dimension)?.name||t.dimension)+'：'+t.name).join('；');return role[key]||'（空）'}
+function tagReviewNote(role){
+ const review=role?.analysisResult?.analysis_quality?.tag_review;
+ if(!review)return '';
+ const messages=[], missing=review.missing_dimensions.map(id=>ATLAS.taxonomy.find(d=>d.id===id)?.name).filter(Boolean);
+ if(missing.length)messages.push('未标注'+missing.join('、'));
+ if(review.possible_omissions.length)messages.push('可能漏标'+review.possible_omissions.map(t=>t.name).join('、'));
+ if(review.possible_conflicts.length)messages.push('请核对'+review.possible_conflicts.map(t=>t.existing+'与'+t.name).join('、'));
+ return messages.length?'<p class="form-note" data-tag-review>'+esc(messages.join('。')+'。请以图片为准，无法确认的可留空。')+'</p>':'';
+}
 function analysisReview(role,result,uploadContext){
  const next=result.proposal;if(!next)throw new Error('分析预览未返回，请更新连接后重试');
- modal('分析结果对比','<p class="form-note">分析结果尚未写入素材。仅应用勾选字段；手动标签保留，锁定字段不可覆盖。</p><div class="pro-review">'+Object.entries(analysisFieldNames).map(([key,label])=>{const locked=(role.analysisLocks||[]).includes(key)||!!role.relatedAssetIdentity&&key==='projects',changed=fieldText(role,key)!==fieldText(next,key);return '<section><label class="check"><input type="checkbox" data-review-field="'+key+'" '+(changed&&!locked?'checked':'')+' '+(locked||!changed?'disabled':'')+'>'+label+(locked?' · 已锁定':!changed?' · 无变化':'')+'</label><div class="pro-compare-text"><div><small>当前内容</small><p>'+esc(fieldText(role,key))+'</p></div><div><small>模型建议</small><p>'+esc(fieldText(next,key))+'</p></div></div></section>'}).join('')+'</div><p id="reviewError" class="error"></p><div class="dialog-actions"><button id="cancelAnalysisReview">取消</button><button id="applyAnalysisReview">应用选中字段</button></div>');
+ modal('分析结果对比','<p class="form-note">分析结果尚未写入素材。仅应用勾选字段；手动标签保留，锁定字段不可覆盖。</p>'+tagReviewNote(next)+'<div class="pro-review">'+Object.entries(analysisFieldNames).map(([key,label])=>{const locked=(role.analysisLocks||[]).includes(key)||!!role.relatedAssetIdentity&&key==='projects',changed=fieldText(role,key)!==fieldText(next,key);return '<section><label class="check"><input type="checkbox" data-review-field="'+key+'" '+(changed&&!locked?'checked':'')+' '+(locked||!changed?'disabled':'')+'>'+label+(locked?' · 已锁定':!changed?' · 无变化':'')+'</label><div class="pro-compare-text"><div><small>当前内容</small><p>'+esc(fieldText(role,key))+'</p></div><div><small>模型建议</small><p>'+esc(fieldText(next,key))+'</p></div></div></section>'}).join('')+'</div><p id="reviewError" class="error"></p><div class="dialog-actions"><button id="cancelAnalysisReview">取消</button><button id="applyAnalysisReview">应用选中字段</button></div>');
  $('#cancelAnalysisReview').onclick=()=>details(role,uploadContext);
  $('#applyAnalysisReview').onclick=async()=>{const button=$('#applyAnalysisReview'),fields=[...document.querySelectorAll('[data-review-field]:checked')].map(el=>el.dataset.reviewField);if(!fields.length){$('#reviewError').textContent='请勾选有变化且未锁定的字段';return}button.disabled=true;try{const saved=await post('/api/assets/analysis-apply',{identity:role.identity,revision:result.revision,result:result.result,source:result.source,fields});await refresh(true);details(saved.role,uploadContext);toast('已应用选中字段')}catch(e){$('#reviewError').textContent=e.message;button.disabled=false}};
 }
