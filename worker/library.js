@@ -33,19 +33,21 @@ async function pagedLibrary(env,owner,url){
  }
  let filters;try{filters=JSON.parse(url.searchParams.get("filters")||"{}")}catch{throw new HttpError(400,"筛选条件无效")}
  if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)throw new HttpError(400,"筛选条件无效");
+ let labels;
  for(const [key,value] of Object.entries(filters)){
   if(!value)continue;
-  const dim=key==="styleDetail"?"style":key==="themeDetail"?"theme":key;
-  if(!dimensions().includes(dim)||typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");
-  if(dim==="theme"){
-   const spec=SEED.taxonomy.find(d=>d.id==="theme");
-   const group=key==="theme"&&spec.groups.some(g=>g.name===value);
-   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE json_extract(t.value,'$.dimension')='theme' AND (json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?)) OR json_extract(t.value,'$.groupName')=?))");
-   matchArgs.push(JSON.stringify(themeFilterNames(spec,key,value)),group?value:null);
-   continue;
+  if(typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");
+  if(traitFilters.includes(key))labels??=await registry(env,owner);
+  const criterion=galleryCriterion(SEED.taxonomy,key,value,labels||[]);
+  if(!criterion)throw new HttpError(400,"筛选条件无效");
+  const {dim,group,names}=criterion;
+  if(!group&&names.length===1){
+   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");
+   matchArgs.push(dim,names[0]);
+  }else{
+   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE json_extract(t.value,'$.dimension')=? AND (json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?)) OR json_extract(t.value,'$.groupName')=?))");
+   matchArgs.push(dim,JSON.stringify(names),group);
   }
-  match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");
-  matchArgs.push(dim,dim==="style"?styles.canonical(value):value);
  }
  // Match all criteria on one image, then paginate by its visible collection cover.
  let prefix="",matchColumns="",bindings=args;
@@ -81,7 +83,7 @@ async function pagedLibrary(env,owner,url){
  const recycle=view==="recycle"||view==="all"?(await query(env,"SELECT "+briefAssetColumns+" FROM atlas_assets WHERE "+recycleWhere+" ORDER BY created_at DESC,id LIMIT ? OFFSET ?",owner,size,(recyclePage-1)*size).all()).results:[];
  const collections=view==="all"?(await query(env,"SELECT * FROM atlas_assets WHERE owner_id=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')<>'' LIMIT 100",owner).all()).results:[];
  let supplemental={};if(extras){const ps=(await query(env,"SELECT p.*,(SELECT COUNT(*) FROM atlas_assets a WHERE a.owner_id=p.owner_id AND a.deleted_at IS NULL AND COALESCE(json_extract(a.body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(a.body,'$.relatedAssetIdentity'),'')='' AND (json_extract(a.body,'$.projectName')=p.name OR EXISTS(SELECT 1 FROM json_each(a.body,'$.projectNames') WHERE value=p.name))) assetCount FROM atlas_projects p WHERE p.owner_id=? ORDER BY p.created_at",owner).all()).results,cfg=await modelConfig(env,owner),pending=await query(env,"SELECT EXISTS(SELECT 1 FROM atlas_assets WHERE owner_id IS NULL) n").first();
- supplemental={drafts:draftResult.drafts,draftCursor:draftResult.nextCursor,labels:await registry(env,owner),projects:ps.map(p=>({...p,isSystem:SYSTEM_COLLECTIONS.includes(p.name)})),analysisEnabled:!!env.AI_CONFIG_KEY&&!!cfg,modelConfig:publicConfig(cfg),migrationPending:!!pending.n};}
+ supplemental={drafts:draftResult.drafts,draftCursor:draftResult.nextCursor,labels:labels??await registry(env,owner),projects:ps.map(p=>({...p,isSystem:SYSTEM_COLLECTIONS.includes(p.name)})),analysisEnabled:!!env.AI_CONFIG_KEY&&!!cfg,modelConfig:publicConfig(cfg),migrationPending:!!pending.n};}
  return json({roles:rows.map(row=>({...((view==="all"?bodyRole:briefRole)(row)),...(row.matchChild?{matchedChild:row.matchChild,matchedCount:row.matchCount}:{})})),collections:collections.map(bodyRole),recycle:recycle.map(briefRole),pagination:view==="recycle"?{page:recyclePage,size,total:recycleTotal,pages:recyclePages}:{page,size,total,pages},...supplemental});
 }
 async function assetDetail(env,owner,identity,cursor=""){

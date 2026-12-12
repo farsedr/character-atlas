@@ -37,7 +37,7 @@ dialog{background:rgba(16,27,44,.78)!important;backdrop-filter:blur(9px)}
 .auth-screen #authSubmit{color:#f3edff!important;text-shadow:0 2px 6px #000,0 0 14px #c5aeff55}
 .auth-screen label,.auth-screen h2,.auth-screen p,.auth-screen input,.auth-screen .auth-links button{color:#edf3ff!important;text-shadow:0 1px 4px #000,0 2px 8px #0007}
 .auth-screen input:focus,.auth-screen button:focus-visible{outline:1px solid #d8c8ff;outline-offset:3px}
-#app,#app *,#modal,#modal *,#filterPopover,#filterPopover *,#authScreen,#authScreen *{background-color:transparent!important;background-image:none!important;backdrop-filter:none!important;box-shadow:none!important}
+#app,#app *,#modal,#modal *,#filterPopover,#authScreen,#authScreen *{background-color:transparent!important;background-image:none!important;backdrop-filter:none!important;box-shadow:none!important}
 #app,#app .sidebar,#app .card,#app .filters,#app .project-card,#app button,#app input,#app select,#app textarea,#modal,#modal button,#modal input,#modal select,#modal textarea,#filterPopover{border-color:#cbdcf566!important}
 #app .sidebar{border-right:1px solid #cbdcf566}
 #app .card .cover{background:transparent!important}

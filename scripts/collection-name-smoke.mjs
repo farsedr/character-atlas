@@ -52,6 +52,42 @@ child=(await ok(route(child),{...child,tags:[{dimension:'theme',name:'剑仙',gr
 assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'仙侠'}))).roles[0].matchedChild,child.identity);
 main=(await ok(route(main),{...main,tags:[{dimension:'style',name:'半写实风'}]},'PATCH')).role;
 assert.equal((await ok(searchUrl('',{theme:'东方古风',style:'半写实风'}))).pagination.total,0);
+
+// Seed old data directly so today's PATCH normalization cannot add missing groups
+// or replace an old style alias before the filter runs.
+const legacyTags=[
+ {dimension:'style',name:'照片写实'},
+ {dimension:'clothing',name:'旗袍'},
+ {dimension:'hairstyle',name:'长发',groupName:'发型与发色'},
+ {dimension:'makeup',name:'自然妆',groupName:'妆容与细节'},
+ {dimension:'mood',name:'清冷',groupName:'性格表现'}
+];
+assert.equal(sql.prepare("UPDATE atlas_assets SET body=json_set(body,'$.tags',json(?)) WHERE id=?").run(JSON.stringify(legacyTags),child.identity).changes,1);
+const combined={};
+for(const [id,parent,detailName,otherDetail,otherParent] of [
+ ['style','写实摄影','超写实','人像写真','三维渲染'],
+ ['clothing','传统与国风','旗袍','汉服','日常与礼服'],
+ ['hairstyle','头发长度','长发','短发','基础发色'],
+ ['makeup','日常妆容','自然妆','裸妆','幻想妆容'],
+ ['mood','清冷沉静','清冷','安静','温柔治愈']
+]){
+ const primary={[id]:parent},selected={...primary,[id+'Detail']:detailName};
+ for(const filter of [primary,selected,{[id]:detailName}]){
+  const hits=await ok(searchUrl('',filter));
+  assert.equal(hits.pagination.total,1,JSON.stringify(filter));
+  assert.equal(hits.roles[0].identity,main.identity);
+  assert.equal(hits.roles[0].matchedChild,child.identity);
+ }
+ for(const filter of [{...primary,[id+'Detail']:otherDetail},{[id]:otherParent}]){
+  assert.equal((await ok(searchUrl('',filter))).pagination.total,0,JSON.stringify(filter));
+ }
+ Object.assign(combined,selected);
+}
+const matchingChildren=await ok(searchUrl('',combined,{matchParent:main.identity}));
+assert.deepEqual(matchingChildren.items.map(item=>item.id),[child.identity]);
+assert.equal((await ok(searchUrl('',combined),undefined,'GET',otherCookie)).pagination.total,0);
+// The cover and child cannot satisfy a combined request with one condition each.
+assert.equal((await ok(searchUrl('',{style:'半写实风',hairstyle:'头发长度',hairstyleDetail:'长发'}))).pagination.total,0);
 await updateStyle([tag.name]);
 const sibling=await upload('独立子图二',main);
 const matches=await ok(searchUrl('独立子图',{}, {matchParent:main.identity}));

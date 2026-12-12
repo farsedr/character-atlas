@@ -185,14 +185,38 @@ async function exercise() {
      row.push({left,right,width});
      rows.set(top,row);
     }
-    return {wide:innerWidth>1040,rows:[...rows.values()],overflow:filters.scrollWidth>filters.clientWidth+1};
+    return {width:innerWidth,rows:[...rows.values()],overflow:filters.scrollWidth>filters.clientWidth+1};
    })()`);
-   assert.deepEqual(layout.rows.map(row=>row.length),layout.wide?[4,5]:[2,2,2,3]);
+   assert.deepEqual(layout.rows.map(row=>row.length),layout.width>1280?[7]:layout.width>760?[3,4]:[2,2,3]);
    assert(!layout.overflow);
    for(const row of layout.rows){
     assert(row.every((button,i)=>button.width>0&&(!i||button.left>=row[i-1].right)));
     assert(Math.abs(row[0].left-layout.rows[0][0].left)<1&&Math.abs(row.at(-1).right-layout.rows[0].at(-1).right)<1);
    }
+   const [dim,parent,detail]=win===desktop?['style','写实摄影','人像写真']:['hairstyle','头发长度','长发'];
+   const click=selector=>run(win,'document.querySelector('+JSON.stringify(selector)+').click()');
+   await click('[data-filter-trigger="'+dim+'"]');
+   await click('#filterPopover [data-value="'+parent+'"]');
+   await delay(300);
+   const popupLayout=await run(win,`(()=>{
+    const menu=document.querySelector('#filterPopover'),r=menu.getBoundingClientRect();
+    const options=menu.querySelector('.filter-options');
+    const selected=options.querySelector('.filter-parent[aria-pressed="true"]');
+    const other=options.querySelector('.filter-parent[aria-pressed="false"]');
+    return {inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+     highlighted:getComputedStyle(selected).backgroundColor!==getComputedStyle(other).backgroundColor,
+     overflow:options.scrollWidth>options.clientWidth+1,
+     active:menu.querySelector('[data-detail-value=""]').getAttribute('aria-pressed')};
+   })()`);
+   assert.deepEqual(popupLayout,{inside:true,highlighted:true,overflow:false,active:'true'});
+   if(process.env.ATLAS_QA_FILTER_CAPTURE){
+    const image=await win.webContents.capturePage();
+    fs.writeFileSync(path.join(root,'test-output','filter-'+dim+'.png'),image.toPNG());
+   }
+   await click('#filterPopover [data-detail-value="'+detail+'"]');
+   assert(await run(win,'!document.querySelector("#filterPopover")'));
+   await click('[data-filter-trigger="'+dim+'"]');
+   await click('#filterPopover .filter-clear');
    console.log('PASS: aligned filter rows',layout.rows.map(row=>row.length));
   }
   const [a,b]=await Promise.all([desktopSession,browserSession].map(s=>s.cookies.get({url:cloud,name:'__Host-atlas'})));
