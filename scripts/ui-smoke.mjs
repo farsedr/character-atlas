@@ -52,9 +52,10 @@ const parentOptions=()=>[...d.querySelectorAll('#filterPopover .filter-parent')]
 const detailsShown=()=>[...d.querySelectorAll('#filterPopover [data-detail-value]')].map(b=>b.dataset.detailValue).filter(Boolean);
 const currentFilters=()=>JSON.parse(new URL(w.taskChecks.libraryURL(),'https://local.test').searchParams.get('filters'));
 const outside=()=>d.body.dispatchEvent(new w.Event('pointerdown',{bubbles:true}));
-assert.deepEqual([...d.querySelectorAll('#filters .filter-trigger')].map(b=>b.firstElementChild.textContent),['画风','题材','性别','服饰','发型','气质','妆容']);
+assert.deepEqual([...d.querySelectorAll('#filters .filter-trigger')].map(b=>b.firstElementChild.textContent),['画面风格','题材类型','性别呈现','服饰造型','发型发色','人物气质','妆容细节']);
 assert(!d.querySelector('[data-style-family]'));
 openList('style');assert.deepEqual(parentOptions(),['写实摄影','半写实风','动漫漫画','三维渲染','卡通插画','艺术绘画']);
+assert.equal(d.querySelector('#filterPopover .filter-clear').textContent,'不限画面风格');
 assert.deepEqual(detailsShown(),[]);
 chooseFilter('写实摄影');assert.equal(detailsShown().length,8);
 assert.deepEqual(currentFilters(),{style:'写实摄影'});assert.equal(d.querySelectorAll('.card').length,1);
@@ -70,14 +71,24 @@ assert(detailsShown().includes('日系动漫'));assert(!detailsShown().includes(
 click('#filterPopover .filter-clear');assert.deepEqual(currentFilters(),{});
 openList('theme');assert.deepEqual(parentOptions(),['东方古风','奇幻神话','科幻未来','现实人物','自然生灵','空间静物']);
 chooseFilter('东方古风');assert.equal(d.querySelectorAll('.card').length,1);
-assert.deepEqual(detailsShown(),['仙侠','武侠','古典宫廷','民俗志怪']);
+const historicalThemes=['仙侠','武侠','古典宫廷','民俗志怪','古风人像'];
+assert.deepEqual(detailsShown(),historicalThemes);
+detailFilter('古风人像');assert.deepEqual(currentFilters(),{theme:'东方古风',themeDetail:'古风人像'});
+assert.equal(d.querySelectorAll('.card').length,0);
+openList('theme');
 detailFilter('仙侠');assert.equal(d.querySelectorAll('.card').length,1);
 openList('theme');chooseFilter('科幻未来');assert.deepEqual(currentFilters(),{theme:'科幻未来'});
 assert.equal(d.querySelectorAll('.card').length,0);assert(!detailsShown().includes('仙侠'));
 d.querySelector('#filterPopover .filter-parent').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(d.querySelector('#filterPopover'),null);click('#clearFilters');
 openList('gender');chooseFilter('女性');assert(!d.querySelector('#filterPopover'));
-for(const [key,parent,term] of [['clothing','传统与国风','旗袍'],['hairstyle','头发长度','长发'],['mood','清冷沉静','清冷'],['makeup','日常妆容','自然妆']]){
- openList(key);assert.equal(parentOptions().length,6);assert.deepEqual(detailsShown(),[]);
+const traitGroups={
+ clothing:['日常礼服','传统服饰','职业制服','幻想服装','潮流穿搭','款式配饰'],
+ hairstyle:['头发长度','卷直质感','扎发披发','刘海分缝','基础发色','彩染发色'],
+ mood:['温柔治愈','清冷沉静','活泼灵动','英气威严','浪漫梦幻','神秘暗黑'],
+ makeup:['日常妆容','古典舞台','潮流彩妆','奇幻特效','底妆唇色','眼妆彩绘']
+};
+for(const [key,parent,term] of [['clothing','传统服饰','旗袍'],['hairstyle','头发长度','长发'],['mood','清冷沉静','清冷'],['makeup','日常妆容','自然妆']]){
+ openList(key);assert.deepEqual(parentOptions(),traitGroups[key]);assert.deepEqual(detailsShown(),[]);
  chooseFilter(parent);assert.equal(currentFilters()[key],parent);assert(!currentFilters()[key+'Detail']);
  assert.equal(d.querySelectorAll('.card').length,1);
  detailFilter(term);assert.equal(d.querySelectorAll('.card').length,1);assert.equal(currentFilters()[key+'Detail'],term);
@@ -88,15 +99,28 @@ assert.equal(currentFilters().hairstyle,'头发长度');assert(!currentFilters()
 openList('hairstyle');const filterSearch=d.querySelector('#filterPopover input');
 filterSearch.value='马尾';filterSearch.dispatchEvent(new w.Event('input',{bubbles:true}));
 assert(detailsShown().includes('双马尾'));detailFilter('双马尾');
-assert.equal(currentFilters().hairstyle,'束发与披发');assert.equal(currentFilters().hairstyleDetail,'双马尾');
+assert.equal(currentFilters().hairstyle,'扎发披发');assert.equal(currentFilters().hairstyleDetail,'双马尾');
 click('#clearFilters');
+for(const [key,oldName,parent,name] of [
+ ['makeup','日常妆','日常妆容','自然妆'],
+ ['makeup','素颜感','日常妆容','裸妆'],
+ ['clothing','修仙/仙侠服饰','幻想服装','仙侠服饰']
+]){
+ openList(key);
+ const search=d.querySelector('#filterPopover input');
+ search.value=oldName;search.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert(!detailsShown().includes(oldName));assert(detailsShown().includes(name));
+ detailFilter(name);
+ assert.deepEqual(currentFilters(),{[key]:parent,[key+'Detail']:name});
+ click('#clearFilters');
+}
 for(const query of ['儿童','民国','中世纪','']){
  d.querySelector('#search').value=query;
  d.querySelector('#search').dispatchEvent(new w.Event('input',{bubbles:true}));
  assert.equal(d.querySelectorAll('.card').length,query==='中世纪'?0:1);
 }
 click("[data-detail]");
-assert.deepEqual([...d.querySelectorAll(".info-grid dt")].map(e=>e.textContent),["灵感集","分辨率","大小","时间"]);assert(d.querySelector("#modalContent").textContent.includes("1440 × 2160"));assert(!d.querySelector(".info-grid").textContent.includes("源文件"));assert(!d.querySelector(".info-grid").textContent.includes("2:3"));let copiedPrompt="";Object.defineProperty(w.navigator,"clipboard",{configurable:true,value:{writeText:async text=>{copiedPrompt=text}}});click("#copyPrompt");await wait();assert.equal(copiedPrompt,role.generationPrompt);assert.equal(d.querySelector("#toast").getAttribute("popover"),"manual");assert.equal(d.querySelector("#toast").dataset.popoverOpen,"true");const mainDetail=d.querySelector(".detail-grid");click("#enlargeImage");assert(!d.querySelector("#imageViewer").open);d.querySelector("#enlargedImage").dispatchEvent(new w.Event("load"));await wait();assert(d.querySelector("#imageViewer").open);assert.equal(d.querySelector("#enlargedImage").getAttribute("src"),role.downloadUrl);const zoomStage=d.querySelector(".image-viewer-stage"),zoomImage=d.querySelector("#enlargedImage");Object.defineProperty(zoomImage,"offsetWidth",{configurable:true,value:600});Object.defineProperty(zoomImage,"offsetHeight",{configurable:true,value:800});Object.defineProperty(zoomStage,"clientWidth",{configurable:true,value:600});Object.defineProperty(zoomStage,"clientHeight",{configurable:true,value:800});zoomStage.getBoundingClientRect=()=>({left:0,top:0,width:600,height:800});const wheel=new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true});zoomStage.dispatchEvent(wheel);assert(wheel.defaultPrevented);assert(Number(zoomStage.dataset.zoom)>1);assert(d.querySelector("#imageViewer").style.transform.includes("scale("));assert.equal(zoomImage.style.transform,"");assert(!zoomImage.draggable);for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),8);zoomStage.onpointerdown({button:0,pointerId:1,clientX:300,clientY:400,preventDefault(){}});zoomStage.onpointermove({pointerId:1,clientX:350,clientY:420});assert(d.querySelector("#imageViewer").style.transform.includes("translate(50px,20px)"));zoomStage.onpointerup({pointerId:1});zoomStage.dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:350,clientY:420}));assert(d.querySelector("#imageViewer").open,"releasing a dragged image must not close it");d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(d.querySelector("#imageViewer").open,"a drag ending outside must not count as a blank-area click");for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),1);assert(d.querySelector("#imageViewer").style.transform.includes("translate(0px,0px)"));assert.equal(d.querySelector(".detail-grid"),mainDetail);assert.equal(d.querySelector("#imageViewer").children.length,1);assert(!d.querySelector("#imageViewer button,#imageViewer a,#imageViewer h2"));zoomImage.getBoundingClientRect=()=>({left:0,top:0,right:600,bottom:800,width:600,height:800});d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("pointerdown",{bubbles:true,button:0,clientX:-10,clientY:-10}));d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(!d.querySelector("#imageViewer").open);assert.equal(d.querySelector(".detail-grid"),mainDetail);assert(d.querySelector("#modalContent").textContent.includes("提示词"));assert(d.querySelector(".analysis-tags dt"));assert.equal([...d.querySelectorAll(".analysis-tags dt")].filter(e=>e.textContent==="画风").length,1);assert(!d.querySelector(".analysis-tags dd").textContent.includes("画风:"));
+assert.deepEqual([...d.querySelectorAll(".info-grid dt")].map(e=>e.textContent),["灵感集","分辨率","大小","时间"]);assert(d.querySelector("#modalContent").textContent.includes("1440 × 2160"));assert(!d.querySelector(".info-grid").textContent.includes("源文件"));assert(!d.querySelector(".info-grid").textContent.includes("2:3"));let copiedPrompt="";Object.defineProperty(w.navigator,"clipboard",{configurable:true,value:{writeText:async text=>{copiedPrompt=text}}});click("#copyPrompt");await wait();assert.equal(copiedPrompt,role.generationPrompt);assert.equal(d.querySelector("#toast").getAttribute("popover"),"manual");assert.equal(d.querySelector("#toast").dataset.popoverOpen,"true");const mainDetail=d.querySelector(".detail-grid");click("#enlargeImage");assert(!d.querySelector("#imageViewer").open);d.querySelector("#enlargedImage").dispatchEvent(new w.Event("load"));await wait();assert(d.querySelector("#imageViewer").open);assert.equal(d.querySelector("#enlargedImage").getAttribute("src"),role.downloadUrl);const zoomStage=d.querySelector(".image-viewer-stage"),zoomImage=d.querySelector("#enlargedImage");Object.defineProperty(zoomImage,"offsetWidth",{configurable:true,value:600});Object.defineProperty(zoomImage,"offsetHeight",{configurable:true,value:800});Object.defineProperty(zoomStage,"clientWidth",{configurable:true,value:600});Object.defineProperty(zoomStage,"clientHeight",{configurable:true,value:800});zoomStage.getBoundingClientRect=()=>({left:0,top:0,width:600,height:800});const wheel=new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true});zoomStage.dispatchEvent(wheel);assert(wheel.defaultPrevented);assert(Number(zoomStage.dataset.zoom)>1);assert(d.querySelector("#imageViewer").style.transform.includes("scale("));assert.equal(zoomImage.style.transform,"");assert(!zoomImage.draggable);for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:-200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),8);zoomStage.onpointerdown({button:0,pointerId:1,clientX:300,clientY:400,preventDefault(){}});zoomStage.onpointermove({pointerId:1,clientX:350,clientY:420});assert(d.querySelector("#imageViewer").style.transform.includes("translate(50px,20px)"));zoomStage.onpointerup({pointerId:1});zoomStage.dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:350,clientY:420}));assert(d.querySelector("#imageViewer").open,"releasing a dragged image must not close it");d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(d.querySelector("#imageViewer").open,"a drag ending outside must not count as a blank-area click");for(let n=0;n<30;n++)zoomStage.dispatchEvent(new w.WheelEvent("wheel",{deltaY:200,clientX:300,clientY:400,cancelable:true}));assert.equal(Number(zoomStage.dataset.zoom),1);assert(d.querySelector("#imageViewer").style.transform.includes("translate(0px,0px)"));assert.equal(d.querySelector(".detail-grid"),mainDetail);assert.equal(d.querySelector("#imageViewer").children.length,1);assert(!d.querySelector("#imageViewer button,#imageViewer a,#imageViewer h2"));zoomImage.getBoundingClientRect=()=>({left:0,top:0,right:600,bottom:800,width:600,height:800});d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("pointerdown",{bubbles:true,button:0,clientX:-10,clientY:-10}));d.querySelector("#imageViewer").dispatchEvent(new w.MouseEvent("click",{bubbles:true,clientX:-10,clientY:-10}));assert(!d.querySelector("#imageViewer").open);assert.equal(d.querySelector(".detail-grid"),mainDetail);assert(d.querySelector("#modalContent").textContent.includes("提示词"));assert(d.querySelector(".analysis-tags dt"));assert.equal([...d.querySelectorAll(".analysis-tags dt")].filter(e=>e.textContent==="画面风格").length,1);assert(!d.querySelector(".analysis-tags dd").textContent.includes("画面风格:"));
 click("#editRole");
 click('[data-edit-family="艺术绘画"]');
 for(const tag of ['水墨','工笔','油画','水彩'])click('[data-suggest-tag="'+tag+'"]');
@@ -107,7 +131,7 @@ const edit=d.querySelector("#editForm");d.querySelector("#editProjects .project-
 assert(calls.some(c=>c.opts.method==="PATCH"&&JSON.parse(c.opts.body).generationPrompt==="新的提示词"));click("#closeModal");
 assert.equal(d.querySelector(".results-bar span").textContent,"发现灵感");assert(!d.body.textContent.includes("从当前图库移除"));assert(!d.body.textContent.includes("账号与安全"));assert(d.querySelector("#accountButton").textContent.includes("账号安全"));assert(d.querySelector('[data-filter-trigger="hairstyle"]'));assert(d.querySelector('[data-filter-trigger="makeup"]'));assert.equal(d.querySelector("#styleShortcuts"),null);assert(!d.querySelector(".sidebar").textContent.includes("常用画风"));assert.equal(d.querySelectorAll("nav [data-view]").length,4);assert(d.querySelector('[data-view="taxonomy"]'));assert(d.querySelector('[data-view="projects"]').textContent.includes("灵感集"));assert(d.querySelector('[data-view="recycle"]'));assert.equal(d.querySelectorAll("#styleShortcuts span").length,0);assert(!d.body.textContent.includes("全部"));
 click("[data-detail]");click("#editRole");d.querySelector("#tagDimension").value="theme";change("#tagDimension");assert.equal(d.querySelector('#themeFamily').value,'东方古风');
-assert.equal(d.querySelectorAll('#tagNames option').length,4);
+assert.deepEqual([...d.querySelectorAll('#tagNames option')].map(t=>t.value),historicalThemes);
 assert(!d.querySelector('#tagSuggestions').textContent.includes('仙子'));
 d.querySelector('#themeFamily').value='科幻未来';change('#themeFamily');
 assert.deepEqual([...d.querySelectorAll('#tagNames option')].map(t=>t.value),['赛博朋克','太空科幻','机械科幻','末日废土']);
@@ -117,7 +141,7 @@ d.querySelector("#tagName").value="我的新设定";d.querySelector("#tagName").
 d.querySelector("#tagName").value="  我的新设定  ";click("#addTag");assert.equal([...d.querySelectorAll("#editTags button")].filter(b=>b.textContent.includes("我的新设定")).length,1);
 d.querySelector("#tagName").value="仙侠自定义题材";d.querySelector("#editForm").dispatchEvent(new w.Event("submit",{bubbles:true,cancelable:true}));await wait();await wait();assert(calls.some(c=>c.opts.method==="PATCH"&&JSON.parse(c.opts.body).tags.some(t=>t.name==="仙侠自定义题材")));click("#closeModal");
 openList('theme');chooseFilter('东方古风');
-assert.equal(detailsShown().length,4);assert(!detailsShown().includes('仙侠自定义题材'));detailFilter('仙侠');click('#clearFilters');
+assert.deepEqual(detailsShown(),historicalThemes);assert(!detailsShown().includes('仙侠自定义题材'));detailFilter('仙侠');click('#clearFilters');
 for(const [query,count] of [['不存在的题材',0],['仙侠自定义题材',1],['',1]]){
  d.querySelector('#search').value=query;
  d.querySelector('#search').dispatchEvent(new w.Event('input',{bubbles:true}));

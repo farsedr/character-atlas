@@ -190,8 +190,7 @@ function styleChoices(value,attr){
  ).join('')+'</div>';
 }
 function styleTerms(family){
- const base=styleCatalog(ATLAS.taxonomy).spec.groups.find(g=>g.name===family)?.values||[];
- return [...new Set([...base,...state.labels.filter(t=>t.dimension==='style'&&t.groupName===family&&t.name!==family).map(t=>t.name)])];
+ return galleryGroups(styleCatalog(ATLAS.taxonomy).spec,state.labels).find(g=>g.name===family)?.values||[];
 }
 const galleryFilters=galleryDimensions(ATLAS.taxonomy);
 const filterTrigger=dim=>document.querySelector('[data-filter-trigger="'+dim+'"]');
@@ -241,7 +240,7 @@ function openFilterPopover(trigger){
  closeFilterPopover();
  const spec=galleryFilters.find(d=>d.id===dim),nested=dim!=="gender";
  const groups=nested?galleryGroups(spec,state.labels):labelOptions(dim).map(name=>({name,values:[]}));
- const searchable=nested?groups.some(g=>g.values.length>8):groups.length>8;
+ const termsIndex=tagCatalog(spec),searchable=nested||groups.length>8;
  const popup=document.createElement("div");
  popup.id="filterPopover";popup.className="filter-popover";popup.dataset.dimension=dim;
  popup.setAttribute("role","dialog");popup.setAttribute("aria-label",spec.name+"筛选");
@@ -258,11 +257,11 @@ function openFilterPopover(trigger){
  if(below>=Math.min(limit,above))popup.style.top=rect.bottom+6+"px";
  else popup.style.bottom=window.innerHeight-rect.top+6+"px";
  function draw(){
-  const query=search?.value.trim().toLowerCase()||"";
+  const query=tagKey(search?.value||"");
   const parent=state.filters[dim],detail=state.filters[detailKey]||"";
   list.innerHTML=groups.map(({name,values})=>{
-   const hit=name.toLowerCase().includes(query);
-   const terms=hit?values:values.filter(n=>n.toLowerCase().includes(query));
+   const hit=termsIndex.contains(name,query);
+   const terms=hit?values:values.filter(n=>termsIndex.contains(n,query));
    if(!hit&&!terms.length)return "";
    const selected=parent===name,expanded=nested&&(selected||!!query);
    const disclosure=nested?' aria-expanded="'+expanded+'"':"";
@@ -316,10 +315,12 @@ function filtered(){
  if(state.serverPagination)return state.roles;
  const q=$("#search").value.trim().toLowerCase(),p=$("#projectFilter").value;
  const criteria=Object.entries(state.filters).map(([key,value])=>galleryCriterion(ATLAS.taxonomy,key,value,state.labels));
- function matches(tags,{dim,names,group}){
-  return tags.some(t=>t.dimension===dim&&(names.includes(t.name)||group&&t.groupName===group));
+ const keywords=galleryKeywords(ATLAS.taxonomy,q);
+ function matches(tags,{dim,names,groupNames}){
+  return tags.some(t=>t.dimension===dim&&(names.includes(t.name)||
+   groupNames.includes(t.groupName||t.group_name)&&!tagCatalog(ATLAS.taxonomy.find(d=>d.id===dim)).family(t.name)));
  }
- let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&criteria.every(criterion=>matches(r.tags,criterion))&&(!q||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
+ let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&criteria.every(criterion=>matches(r.tags,criterion))&&(!q||keywords.some(criterion=>matches(r.tags,criterion))||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
  const sort=$("#sort").value;list.sort((a,b)=>sort==="id"?a.id.localeCompare(b.id):sort==="name"?a.name.localeCompare(b.name,"zh-CN"):b.createdAt.localeCompare(a.createdAt));return list;
 }
 function gcd(a,b){return b?gcd(b,a%b):a}
@@ -477,7 +478,7 @@ function wireManualTags(errorSelector){
   $("#editTags").innerHTML=state.editTags.map((t,i)=>'<button type="button" data-remove-tag="'+i+'">'+esc(t.name)+' ×</button>').join("");
   $("#editTags").querySelectorAll("button").forEach(b=>b.onclick=()=>{
    const i=Number(b.dataset.removeTag),t=state.editTags[i];
-   if(t.dimension==="style"&&styles.families.includes(t.name))setFamily("");
+   if(t.dimension==="style"&&styles.families.includes(styles.canonical(t.name)))setFamily("");
    else {state.editTags.splice(i,1);draw()}
   });
   update();
@@ -496,8 +497,8 @@ function wireManualTags(errorSelector){
   if(!t.name)return true;
   if(t.name.length>40||/[<>\x00-\x1f]/.test(t.name))return showError("子标签为1至40个有效字符");
   if(t.dimension==="theme"&&$("#themeFamily")?.value)t.groupName=$("#themeFamily").value;
+  if(t.dimension!=="theme")t.name=tagCatalog(ATLAS.taxonomy.find(d=>d.id===t.dimension)).canonical(t.name);
   if(t.dimension==="style"){
-   t.name=styles.canonical(t.name);
    t.groupName=styles.primary(state.editTags);
    if(!t.groupName||styles.families.includes(t.name))return showError("请在上方选择主要画风");
    const group=styles.family(t.name)||state.labels.find(l=>l.dimension==="style"&&l.name===t.name&&styles.families.includes(l.groupName))?.groupName;

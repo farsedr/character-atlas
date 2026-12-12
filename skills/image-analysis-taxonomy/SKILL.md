@@ -7,7 +7,7 @@ Skill version: 1.1.0 / taxonomy version: 1.0.0
 
 运行时由应用统一提供本入口、visual-standard.md、角色补充规则、taxonomy.json 和最终 output-contract.md，不再读取其他文件或调用工具。只有当前图片与传入数据是本次输入。
 
-先识别主要主体、主体数量和画面类型，再独立完成全部24维分析。前台固定十二类：画风、题材、形态、材质、比例、气质、年龄、时代、性别、服饰、发型、妆容。映射 subject→theme、vibe→mood、visual_age→age、gender_presentation→gender；其余对应字段保持原名。完整24维保存在分析记录。
+先识别主要主体、主体数量和画面类型，再独立完成全部24维分析。前台固定十二类：画面风格、题材类型、主体形态、材质表现、造型比例、人物气质、外观年龄、时代背景、性别呈现、服饰造型、发型发色、妆容细节。映射 subject→theme、vibe→mood、visual_age→age、gender_presentation→gender；其余对应字段保持原名。完整24维保存在分析记录。
 
 父类别固定，子标签开放。taxonomy.json 的标签仅为表达及同义词参考，不是封闭选项。缺少合适词时直接输出证据充分的新子标签，并在 proposed_tags 写明维度、标签和具体依据。不能新增父类别；不能因为词表缺项就返回 unknown。应用按置信度及保存流程收录标签，不需等待词库维护者审批。
 

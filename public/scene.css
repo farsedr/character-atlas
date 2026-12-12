@@ -93,7 +93,7 @@ dialog::backdrop{background:transparent!important;backdrop-filter:none!important
 .image-viewer-stage{display:flex;align-items:center;justify-content:center;overflow:visible}
 .image-viewer-stage img{display:block;width:auto;height:auto;max-width:96vw;max-height:96dvh;object-fit:contain}
 .detail-copy .dialog-actions>a,.detail-copy .dialog-actions>button{font:inherit;font-weight:400;line-height:1.5;color:#edf3ff!important;text-decoration:none;padding:10px 15px;border:1px solid #cbdcf566;border-radius:9px;min-height:44px}
-.analysis-tags>div{grid-template-columns:64px minmax(0,1fr);gap:16px;align-items:baseline}.analysis-tags dt,.analysis-tags dd{margin:0;line-height:1.6}.analysis-tags dt{padding:0;font-size:16px;font-weight:600}.analysis-tags dd{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px}.analysis-tags .chip{font-size:14px;line-height:22px;padding:4px 8px;white-space:normal}
+.analysis-tags>div{grid-template-columns:max-content minmax(0,1fr);gap:16px;align-items:baseline}.analysis-tags dt,.analysis-tags dd{margin:0;line-height:1.6}.analysis-tags dt{padding:0;font-size:16px;font-weight:600}.analysis-tags dd{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px}.analysis-tags .chip{font-size:14px;line-height:22px;padding:4px 8px;white-space:normal}
 :root{--gallery-columns:3}@media(min-width:1500px){:root{--gallery-columns:4}}@media(max-width:1100px){:root{--gallery-columns:2}}#content>.grid{grid-template-columns:repeat(var(--gallery-columns),minmax(0,1fr))}
 .gallery-pagination{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:12px;margin:24px 0 8px}.gallery-pagination>span{margin-right:auto;line-height:1.6}.gallery-pagination button{min-height:44px;line-height:1.5}
 

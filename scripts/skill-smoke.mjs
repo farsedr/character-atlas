@@ -5,20 +5,50 @@ const read=p=>fs.readFileSync(p,'utf8'),taxonomy=JSON.parse(read('skills/image-a
 const schema=outputSchema(taxonomy),rules={base:RULE_FILES.base.map(read).join('\n'),contract:read(RULE_FILES.contract)};
 assert.deepEqual(JSON.parse(read('skills/image-analysis-taxonomy/schema/output.schema.json')),schema);
 const style=taxonomy.dimensions.find(t=>t.id==='style');
-const seed=JSON.parse(read('public/data.js').replace(/^const ATLAS = /,'').trim().replace(/;$/,'')).taxonomy.find(d=>d.id==='style');
+const dimensions=JSON.parse(read('public/data.js').replace(/^const ATLAS = /,'').trim().replace(/;$/,'')).taxonomy;
+const fieldIds={theme:'subject',mood:'vibe',age:'visual_age',gender:'gender_presentation'};
+const normalize=name=>name.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+function unique(names,scope){
+ const seen=new Set();
+ for(const name of names){
+  const key=normalize(name);
+  assert(!seen.has(key),scope+' contains a duplicate or conflicting name: '+name);
+  seen.add(key);
+ }
+}
+assert.equal(dimensions.length,12);
+unique(dimensions.map(d=>d.name),'Tag dimensions');
+for(const d of dimensions){
+ const parents=d.groups.map(g=>g.name),terms=d.groups.flatMap(g=>g.values);
+ for(const name of [d.name,...parents])assert.match(name,/^[\u3400-\u9fff]{4}$/u);
+ const aliases=d.aliases||{},groupAliases=d.groupAliases||{};
+ unique([d.name,...parents,...terms,...Object.keys(groupAliases),...Object.keys(aliases)],d.id);
+ for(const [old,target] of Object.entries(groupAliases))assert(parents.includes(target),d.id+' invalid group alias '+old);
+ for(const [old,target] of Object.entries(aliases)){
+  assert(terms.includes(target)||d.id==='style'&&parents.includes(target),d.id+' invalid alias '+old);
+ }
+ const model=taxonomy.dimensions.find(x=>x.id===(fieldIds[d.id]||d.id));
+ assert(model,'Missing model vocabulary for '+d.id);
+ for(const term of terms)assert(model.tags.includes(term),d.id+' missing model term '+term);
+}
+const seed=dimensions.find(d=>d.id==='style');
 assert.deepEqual(seed.groups.map(g=>g.name),style.primaryOptions);
-assert.deepEqual(seed.groups.flatMap(g=>g.values),style.tags);
-assert.equal(new Set(style.tags).size,48);
+assert.deepEqual(seed.groups.map(g=>g.values.length),[8,8,8,8,8,8]);
 assert.equal(schema.properties.dimensions.properties.style.properties.secondary.maxItems,3);
 assert.deepEqual(schema.properties.dimensions.properties.style.properties.primary.enum,[...style.primaryOptions,'unknown','not_applicable']);
-const theme=JSON.parse(read('public/data.js').replace(/^const ATLAS = /,'').trim().replace(/;$/,'')).taxonomy.find(d=>d.id==='theme');
+const theme=dimensions.find(d=>d.id==='theme');
 const subject=taxonomy.dimensions.find(d=>d.id==='subject');
 assert.equal(theme.groups.length,6);
-assert(theme.groups.every(g=>g.values.length===4));
-assert.deepEqual(theme.groups.flatMap(g=>g.values),subject.tags);
-assert.equal(new Set(subject.tags).size,24);
+assert.deepEqual(theme.groups.map(g=>g.values.length),[5,4,4,4,4,4]);
+assert.equal(theme.groups[0].values.at(-1),'古风人像');
+assert.deepEqual(theme.groups.flatMap(g=>g.values),subject.primaryOptions);
+const guide=read('docs/USER-GUIDE.md');
+for(const d of dimensions)assert(guide.includes('「'+d.name+'」'),d.id+' missing from user guide');
+assert(guide.includes('共 '+seed.groups.flatMap(g=>g.values).length+' 个内置细分词'));
+assert(guide.includes('共 '+subject.primaryOptions.length+' 个细分题材'));
+for(const g of theme.groups)assert(guide.includes(g.name+'（'+g.values.join('、')+'）'),g.name+' differs from user guide');
 assert(Object.values(theme.aliases).every(name=>subject.tags.includes(name)));
-assert.deepEqual(subject.tags,subject.primaryOptions);
+assert.deepEqual(schema.properties.dimensions.properties.subject.properties.primary.enum,[...subject.primaryOptions,'unknown','not_applicable']);
 assert.equal(schema.properties.dimensions.properties.subject.properties.secondary.maxItems,0);
 const built=read('dist/server/index.js');
 for(const [name,value]of [['ANALYSIS_SCHEMA',schema],['ANALYSIS_RULES',rules]]){const prefix='const '+name+'=',start=built.indexOf(prefix)+prefix.length;assert.deepEqual(JSON.parse(built.slice(start,built.indexOf(';\n',start))),value)}

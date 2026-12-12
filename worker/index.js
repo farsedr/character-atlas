@@ -3,6 +3,7 @@ const MAX_FILE=20*1024*1024;
 // A record can carry 22.5 MiB of images (30 MiB in base64), plus its JSON metadata.
 const MAX_BACKUP_BODY=32*1024*1024;
 const dimensionIds=SEED.taxonomy.map(d=>d.id);
+const tagTerms=new Map(SEED.taxonomy.map(d=>[d.id,tagCatalog(d)]));
 const dimensions=()=>dimensionIds;
 const normalize=s=>s.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"");
 const clean=s=>{if(typeof s!=="string")throw new HttpError(400,"名称必须为文本");s=s.normalize("NFKC").trim();if(!s||s.length>40||/[<>\x00-\x1f]/.test(s))throw new HttpError(400,"标签或项目名称为1至40个有效字符");return s};
@@ -34,7 +35,11 @@ async function tagRegistry(env,owner){
  return known;
 }
 async function registry(env,owner){
- return [...(await tagRegistry(env,owner)).values()].filter(t=>t.dimension!=="style"||!styles.families.includes(t.name));
+ return [...(await tagRegistry(env,owner)).values()].filter(t=>{
+  const terms=tagTerms.get(t.dimension);
+  if(!terms||t.dimension==="theme")return true;
+  return terms.canonical(t.name)===t.name&&terms.family(t.name)!==t.name;
+ });
 }
 const styles=styleCatalog(SEED.taxonomy);
 
@@ -68,7 +73,7 @@ function mergeAnalysisTags(existing,accepted){
     details.add(t.name);
    }
   }
-  if(!existing.some(e=>e.dimension===t.dimension&&normalize(e.name)===normalize(t.name)))result.push(t);
+  if(!existing.some(e=>e.dimension===t.dimension&&normalize(tagTerms.get(e.dimension).canonical(e.name))===normalize(t.name)))result.push(t);
  }
  return result;
 }
@@ -80,7 +85,8 @@ async function canonicalTags(env,input,source="manual",owner,known,restore=false
  const family=styles.primary(input.filter(t=>t&&typeof t.name==="string").map(t=>t.dimension==="style"?{...t,name:styles.canonical(t.name.trim())}:t));
  for(const t of input){
   if(!t||!dimensionIds.includes(t.dimension))throw new HttpError(400,"只能在固定父类别下添加子标签");
-  const rawName=clean(t.name),supplied=t.dimension==="style"&&!restore?styles.canonical(rawName):rawName,key=t.dimension+":"+normalize(supplied);
+  // Preserve original backup spellings and independently authored theme terms.
+  const rawName=clean(t.name),supplied=restore||t.dimension==="theme"?rawName:tagTerms.get(t.dimension).canonical(rawName),key=t.dimension+":"+normalize(supplied);
   if(seen.has(key))continue;
   seen.add(key);
   const found=known.get(key),name=found?.name||supplied;
@@ -343,11 +349,17 @@ function validatedAnalysis(parsed){
     continue;
    }
   }
-  const names=sentinel?[]:[...new Set([...(Array.isArray(primary)?primary:[primary]),...secondary].map(n=>synonyms[n]||n))];
-  if(names.length>spec.limit||names.some(n=>n.length>40||/[<>\x00-\x1f]/.test(n)))fail();
-  result[spec.id]={primary:Array.isArray(primary)?primary.map(n=>synonyms[n]||n):synonyms[primary]||primary,secondary:secondary.map(n=>synonyms[n]||n),confidence:d.confidence,evidence,uncertain:d.uncertain,status:sentinel?primary:d.confidence>=.85?"confirmed":d.confidence>=.65?"candidate":"omit"};
-  if(spec.id==="color"){const colors=d.dominant_colors??[];if(!Array.isArray(colors)||colors.some(v=>typeof v!=="string")||colors.length>shape.properties.dominant_colors.maxItems)fail("color.dominant_colors 应为最多8项字符串数组");result[spec.id].dominant_colors=strings(colors,8);}
   const dimension=map[spec.id]||spec.id;
+  const canonical=name=>tagTerms.get(dimension)?.canonical(synonyms[name]||name)||synonyms[name]||name;
+  if(!sentinel){
+   primary=Array.isArray(primary)?[...new Set(primary.map(canonical))]:canonical(primary);
+   const main=Array.isArray(primary)?primary:[primary];
+   secondary=[...new Set(secondary.map(canonical))].filter(name=>!main.includes(name));
+  }
+  const names=sentinel?[]:[...(Array.isArray(primary)?primary:[primary]),...secondary];
+  if(names.length>spec.limit||names.some(n=>n.length>40||/[<>\x00-\x1f]/.test(n)))fail();
+  result[spec.id]={primary,secondary,confidence:d.confidence,evidence,uncertain:d.uncertain,status:sentinel?primary:d.confidence>=.85?"confirmed":d.confidence>=.65?"candidate":"omit"};
+  if(spec.id==="color"){const colors=d.dominant_colors??[];if(!Array.isArray(colors)||colors.some(v=>typeof v!=="string")||colors.length>shape.properties.dominant_colors.maxItems)fail("color.dominant_colors 应为最多8项字符串数组");result[spec.id].dominant_colors=strings(colors,8);}
   if(dimensions().includes(dimension)&&d.confidence>=.65)for(const name of names)tags.push({dimension,name,confidence:d.confidence,evidence,status:result[spec.id].status,primary:(Array.isArray(primary)?primary:[primary]).includes(name)});
  }
  if(!quality||typeof quality.confidence_overall!=="number"||!Number.isFinite(quality.confidence_overall)||quality.confidence_overall<0||quality.confidence_overall>1)fail("analysis_quality.confidence_overall 必须为 0 到 1 的数字");

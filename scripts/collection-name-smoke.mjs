@@ -50,6 +50,11 @@ assert.equal((await ok(searchUrl('',{theme:'科幻未来'}))).pagination.total,0
 assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'剑仙'}))).pagination.total,0);
 child=(await ok(route(child),{...child,tags:[{dimension:'theme',name:'剑仙',groupName:'仙侠 · 角色设定'}]},'PATCH')).role;
 assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'仙侠'}))).roles[0].matchedChild,child.identity);
+child=(await ok(route(child),{...child,tags:[{dimension:'theme',name:'古风人像'}]},'PATCH')).role;
+for(const filters of [{theme:'东方古风'},{theme:'东方古风',themeDetail:'古风人像'}]){
+ assert.equal((await ok(searchUrl('',filters))).roles[0].matchedChild,child.identity);
+}
+assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'仙侠'}))).pagination.total,0);
 main=(await ok(route(main),{...main,tags:[{dimension:'style',name:'半写实风'}]},'PATCH')).role;
 assert.equal((await ok(searchUrl('',{theme:'东方古风',style:'半写实风'}))).pagination.total,0);
 
@@ -57,18 +62,20 @@ assert.equal((await ok(searchUrl('',{theme:'东方古风',style:'半写实风'})
 // or replace an old style alias before the filter runs.
 const legacyTags=[
  {dimension:'style',name:'照片写实'},
- {dimension:'clothing',name:'旗袍'},
+ {dimension:'clothing',name:'旗袍',groupName:'传统与国风'},
+ {dimension:'clothing',name:'修仙/仙侠服饰',groupName:'幻想与二次元'},
  {dimension:'hairstyle',name:'长发',groupName:'发型与发色'},
- {dimension:'makeup',name:'自然妆',groupName:'妆容与细节'},
+ {dimension:'hairstyle',name:'半束发',groupName:'束发与披发'},
+ {dimension:'makeup',name:'日常妆',groupName:'妆容与细节'},
  {dimension:'mood',name:'清冷',groupName:'性格表现'}
 ];
 assert.equal(sql.prepare("UPDATE atlas_assets SET body=json_set(body,'$.tags',json(?)) WHERE id=?").run(JSON.stringify(legacyTags),child.identity).changes,1);
 const combined={};
 for(const [id,parent,detailName,otherDetail,otherParent] of [
  ['style','写实摄影','超写实','人像写真','三维渲染'],
- ['clothing','传统与国风','旗袍','汉服','日常与礼服'],
+ ['clothing','传统服饰','旗袍','汉服','日常礼服'],
  ['hairstyle','头发长度','长发','短发','基础发色'],
- ['makeup','日常妆容','自然妆','裸妆','幻想妆容'],
+ ['makeup','日常妆容','自然妆','裸妆','奇幻特效'],
  ['mood','清冷沉静','清冷','安静','温柔治愈']
 ]){
  const primary={[id]:parent},selected={...primary,[id+'Detail']:detailName};
@@ -88,6 +95,29 @@ assert.deepEqual(matchingChildren.items.map(item=>item.id),[child.identity]);
 assert.equal((await ok(searchUrl('',combined),undefined,'GET',otherCookie)).pagination.total,0);
 // The cover and child cannot satisfy a combined request with one condition each.
 assert.equal((await ok(searchUrl('',{style:'半写实风',hairstyle:'头发长度',hairstyleDetail:'长发'}))).pagination.total,0);
+// Old records must match new filters. Old clients must still find canonical records.
+const verifyAliases=async()=>{
+ for(const [id,group,term,oldGroup,oldTerm] of [
+  ['clothing','传统服饰','旗袍','传统与国风','旗袍'],
+  ['clothing','幻想服装','仙侠服饰','幻想与二次元','修仙/仙侠服饰'],
+  ['hairstyle','扎发披发','半扎发','束发与披发','半束发'],
+  ['makeup','日常妆容','自然妆','日常妆容','日常妆']
+ ]){
+  for(const [parent,name] of [[group,term],[oldGroup,oldTerm]]){
+   for(const url of [searchUrl('',{[id]:parent}),searchUrl('',{[id]:parent,[id+'Detail']:name}),searchUrl(name)]){
+    const hits=await ok(url);
+    assert.equal(hits.pagination.total,1,decodeURIComponent(url));
+    assert.equal(hits.roles[0].matchedChild,child.identity);
+   }
+  }
+ }
+};
+await verifyAliases();
+child=(await ok(route(child),{...child,tags:[...legacyTags,{dimension:'makeup',name:'自然妆'}]},'PATCH')).role;
+assert.deepEqual(child.tags.filter(t=>t.dimension==='makeup').map(t=>t.name),['自然妆']);
+assert(child.tags.some(t=>t.name==='半扎发'&&t.groupName==='扎发披发'));
+assert(child.tags.some(t=>t.name==='仙侠服饰'&&t.groupName==='幻想服装'));
+await verifyAliases();
 await updateStyle([tag.name]);
 const sibling=await upload('独立子图二',main);
 const matches=await ok(searchUrl('独立子图',{}, {matchParent:main.identity}));

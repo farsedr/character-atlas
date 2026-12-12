@@ -27,10 +27,23 @@ async function pagedLibrary(env,owner,url){
  if(projectName){where.push("(json_extract(body,'$.projectName')=? OR EXISTS(SELECT 1 FROM json_each(body,'$.projectNames') WHERE value=?))");args.push(projectName,projectName)}
  const match=[],matchArgs=[];
  if(search){match.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE((SELECT group_concat(json_extract(value,'$.name'),' ') FROM json_each(body,'$.tags')),'')||' '||COALESCE(CASE WHEN display_number IS NOT NULL THEN printf('CHAR-%05d',display_number) END,'')) LIKE ? ESCAPE '\\')");matchArgs.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
- if(search&&styles.canonical(search)!==search){
-  match[0]="("+match[0]+" OR EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')='style' AND json_extract(value,'$.name')=?))";
-  matchArgs.push(styles.canonical(search));
+ // Use dimension-qualified terms so a synonym cannot match another category.
+ function tagMatch(criteria){
+  const keys=field=>criteria.flatMap(c=>c[field].map(name=>c.dim+":"+name));
+  const names=keys("names"),groups=keys("groupNames");
+  const dim="json_extract(t.value,'$.dimension')||':'||";
+  let condition=dim+"json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?))";
+  matchArgs.push(JSON.stringify(names));
+  if(groups.length){
+   // A shipped alias can have moved groups. Only custom tags need the stored group.
+   const known=criteria.filter(c=>c.groupNames.length).flatMap(c=>tagTerms.get(c.dim).known.map(name=>c.dim+":"+name));
+   condition+=" OR ("+dim+"COALESCE(json_extract(t.value,'$.groupName'),json_extract(t.value,'$.group_name')) IN (SELECT value FROM json_each(?)) AND "+dim+"json_extract(t.value,'$.name') NOT IN (SELECT value FROM json_each(?)))";
+   matchArgs.push(JSON.stringify(groups),JSON.stringify(known));
+  }
+  return "EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE "+condition+")";
  }
+ const keywords=galleryKeywords(SEED.taxonomy,search);
+ if(keywords.length)match[0]="("+match[0]+" OR "+tagMatch(keywords)+")";
  let filters;try{filters=JSON.parse(url.searchParams.get("filters")||"{}")}catch{throw new HttpError(400,"筛选条件无效")}
  if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)throw new HttpError(400,"筛选条件无效");
  let labels;
@@ -40,14 +53,7 @@ async function pagedLibrary(env,owner,url){
   if(traitFilters.includes(key))labels??=await registry(env,owner);
   const criterion=galleryCriterion(SEED.taxonomy,key,value,labels||[]);
   if(!criterion)throw new HttpError(400,"筛选条件无效");
-  const {dim,group,names}=criterion;
-  if(!group&&names.length===1){
-   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");
-   matchArgs.push(dim,names[0]);
-  }else{
-   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE json_extract(t.value,'$.dimension')=? AND (json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?)) OR json_extract(t.value,'$.groupName')=?))");
-   matchArgs.push(dim,JSON.stringify(names),group);
-  }
+  match.push(tagMatch([criterion]));
  }
  // Match all criteria on one image, then paginate by its visible collection cover.
  let prefix="",matchColumns="",bindings=args;
