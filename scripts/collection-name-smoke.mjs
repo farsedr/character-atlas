@@ -27,6 +27,32 @@ for(const url of [searchUrl('独立子图'),searchUrl(tag.name),searchUrl('',{st
 }
 assert.equal((await ok(searchUrl(second.name,{style:tag.name}))).pagination.total,0);
 assert.equal((await ok(searchUrl('',{},{}))).pagination.total,2);
+const updateStyle=async names=>{child=(await ok(route(child),{...child,tags:names.map(name=>({dimension:'style',name}))},'PATCH')).role};
+await updateStyle(['半写实','厚涂']);
+for(const url of [searchUrl('半写实风'),searchUrl('',{style:'半写实风'}),searchUrl('',{style:'数字厚涂'})]){
+ const hits=await ok(url);assert.equal(hits.roles[0].matchedChild,child.identity);
+}
+assert.equal((await ok(searchUrl('',{style:'写实摄影'}))).pagination.total,0);
+await updateStyle(['艺术绘画','水墨']);
+assert.equal((await ok(searchUrl('',{style:'动漫漫画'}))).pagination.total,0);
+assert.equal((await ok(searchUrl('',{style:'艺术绘画'}))).roles[0].matchedChild,child.identity);
+for(const names of [['半写实风','动漫漫画'],['艺术绘画','日系动漫'],['水墨','工笔','油画','水彩']]){
+ assert.equal((await call(route(child),{...child,tags:names.map(name=>({dimension:'style',name}))},'PATCH')).status,400);
+}
+assert.equal((await ok(searchUrl('',{style:'艺术绘画',styleDetail:'水墨'}))).roles[0].matchedChild,child.identity);
+assert.equal((await ok(searchUrl('',{style:'艺术绘画',styleDetail:'素描'}))).pagination.total,0);
+child=(await ok(route(child),{...child,tags:[...child.tags,{dimension:'theme',name:'仙侠'}]},'PATCH')).role;
+for(const filters of [{theme:'东方古风'},{theme:'东方古风',themeDetail:'仙侠',style:'艺术绘画',styleDetail:'水墨'}]){
+ const result=await ok(searchUrl('',filters));assert.equal(result.roles[0].matchedChild,child.identity);
+ assert.equal((await ok(searchUrl('',filters),undefined,'GET',otherCookie)).pagination.total,0);
+}
+assert.equal((await ok(searchUrl('',{theme:'科幻未来'}))).pagination.total,0);
+assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'剑仙'}))).pagination.total,0);
+child=(await ok(route(child),{...child,tags:[{dimension:'theme',name:'剑仙',groupName:'仙侠 · 角色设定'}]},'PATCH')).role;
+assert.equal((await ok(searchUrl('',{theme:'东方古风',themeDetail:'仙侠'}))).roles[0].matchedChild,child.identity);
+main=(await ok(route(main),{...main,tags:[{dimension:'style',name:'半写实风'}]},'PATCH')).role;
+assert.equal((await ok(searchUrl('',{theme:'东方古风',style:'半写实风'}))).pagination.total,0);
+await updateStyle([tag.name]);
 const sibling=await upload('独立子图二',main);
 const matches=await ok(searchUrl('独立子图',{}, {matchParent:main.identity}));
 assert.deepEqual(matches.items.map(i=>i.id).sort(),[sibling.identity,child.identity].sort());

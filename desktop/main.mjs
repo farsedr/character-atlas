@@ -57,7 +57,7 @@ async function start() {
  const display = screen.getPrimaryDisplay().workAreaSize;
  window = new BrowserWindow({
   width:Math.min(bounds.width || 1440, display.width), height:Math.min(bounds.height || 960, display.height),
-  minWidth:900, minHeight:640, title:'拾光图鉴 · 网页同步库', icon:path.join(root, 'public/icon-512.png'),
+  minWidth:900, minHeight:640, title:'拾光图鉴', icon:path.join(root, 'public/icon-512.png'),
   backgroundColor:'#151a27', show:false, autoHideMenuBar:true,
   webPreferences:{session:cloudSession, preload:path.join(root, 'desktop/preload.cjs'), contextIsolation:true, nodeIntegration:false, sandbox:true, webSecurity:true}
  });

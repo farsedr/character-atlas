@@ -2,7 +2,7 @@
 
 ## Windows 桌面版
 
-桌面版和网页使用同一个云端素材库。百度网盘主存储上线后，用户须先登录拾光图鉴并授权本人网盘，随后可在两端查看已保存的素材。Windows 安装版和便携版输出到 `release/desktop-cloud-only`。
+桌面版和网页使用同一个云端素材库。百度网盘主存储上线后，用户须先登录拾光图鉴并授权本人网盘，随后可在两端查看已保存的素材。Windows 安装版和便携版分别输出到 `release/windows/installer` 和 `release/windows/portable`，文件名均固定为 `拾光图鉴.exe`，对外版本固定为 1.2。
 
 `npm run desktop` 启动，`npm run desktop:build` 打包。先运行 `npm run build` 构建测试使用的网站，再运行 `npm run desktop:test` 验证上传和双端同步。详见[桌面版使用说明](docs/DESKTOP-GUIDE.md)。
 
@@ -30,7 +30,7 @@ Node.js 24+：
 
 ## 部署到 Cloudflare Workers Free
 
-网站和 Windows 1.2.1 共用一个 Worker。目标架构将原图、详情预览和列表缩略图全部保存到用户授权的百度网盘。Cloudflare D1 仅保存账号、加密授权、名称、标签、集合关系和网盘文件标识等元数据。部署只需绑定 D1，素材文件写入和读取均须通过百度授权。
+网站和 Windows 桌面版 1.2 共用一个 Worker。目标架构将原图、详情预览和列表缩略图全部保存到用户授权的百度网盘。Cloudflare D1 仅保存账号、加密授权、名称、标签、集合关系和网盘文件标识等元数据。部署只需绑定 D1，素材文件写入和读取均须通过百度授权。
 
 1. 使用自己的 Cloudflare 账号部署时，先用 `npx wrangler d1 create atlas-db` 创建数据库，把返回的 ID 填入 `wrangler.jsonc` 的 `database_id`。更新既有安装时继续使用原来的数据库 ID。
 2. 首次配置 `AI_CONFIG_KEY` 时，使用 `npx wrangler secret put AI_CONFIG_KEY` 在交互提示中输入 Base64 编码的 32 字节随机密钥。迁入已有账号和加密设置时必须使用原密钥，并将数据另行迁入。

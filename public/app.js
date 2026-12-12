@@ -1,6 +1,6 @@
 "use strict";
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const state={user:null,roles:[],collections:[],drafts:[],labels:[],projects:[],recycle:[],view:"library",filters:{},filtersExpanded:false,selected:new Set(),recycleSelected:new Set(),page:1,analysisEnabled:false,authMode:"login",editTags:[]};
+const state={user:null,roles:[],collections:[],drafts:[],labels:[],projects:[],recycle:[],view:"library",filters:{},selected:new Set(),recycleSelected:new Set(),page:1,analysisEnabled:false,authMode:"login",editTags:[]};
 let uploadSession=new AbortController();
 function stopUploadSession(){
  flushTaskReceipts();uploadSession.abort();
@@ -184,24 +184,130 @@ function roleProjects(r){return r.projectNames||[r.projectName||"未分组"]}
 function allProjects(){return [...new Set([...state.projects.map(p=>p.name),...state.roles.flatMap(roleProjects)])].sort((a,b)=>a.localeCompare(b,"zh-CN"))}
 function labelOptions(d){return [...new Set(state.labels.filter(t=>t.dimension===d).map(t=>t.name))].sort((a,b)=>a.localeCompare(b,"zh-CN"))}
 function groupedOptions(dim,selected){const byName=new Map(state.labels.filter(t=>t.dimension===dim).map(t=>[t.name,t])),groups=new Map();for(const t of byName.values()){const key=t.groupName||"自定义";if(!groups.has(key))groups.set(key,[]);groups.get(key).push(t.name)}return [...groups].map(([g,names])=>'<optgroup label="'+esc(g)+'">'+names.sort((a,b)=>a.localeCompare(b,"zh-CN")).map(n=>'<option value="'+esc(n)+'"'+(selected===n?' selected':'')+'>'+esc(n)+'</option>').join("")+'</optgroup>').join("")}
+function styleChoices(value,attr){
+ return '<div class="style-choices" role="group" aria-label="主要画风">'+styleCatalog(ATLAS.taxonomy).families.map(name=>
+  '<button type="button" '+attr+'="'+esc(name)+'" aria-pressed="'+(value===name)+'">'+esc(name)+'</button>'
+ ).join('')+'</div>';
+}
+function styleTerms(family){
+ const base=styleCatalog(ATLAS.taxonomy).spec.groups.find(g=>g.name===family)?.values||[];
+ return [...new Set([...base,...state.labels.filter(t=>t.dimension==='style'&&t.groupName===family&&t.name!==family).map(t=>t.name)])];
+}
+function linkedFilters(){
+ const {style,theme}=state.filters,subjects=ATLAS.taxonomy.find(d=>d.id==="theme").groups;
+ const group=subjects.find(g=>g.name===theme);
+ const terms=group?.values||[];
+ return [
+  {id:"style",name:"画风",values:styleCatalog(ATLAS.taxonomy).families},
+  {id:"styleDetail",name:"细分风格",values:style?styleTerms(style):[],parent:"画风"},
+  {id:"theme",name:"题材",values:subjects.map(g=>g.name)},
+  {id:"themeDetail",name:"细分题材",values:terms,parent:"题材"}
+ ];
+}
+function filterControl(d){
+ const selected=state.filters[d.id],disabled=d.parent&&!d.values.length;
+ const options=d.values?d.values.map(n=>'<option value="'+esc(n)+'"'+(selected===n?' selected':'')+'>'+esc(n)+'</option>').join(""):groupedOptions(d.id,selected);
+ const caption=selected?d.name+' · '+selected:d.name;
+ return '<div class="filter-control">'+
+  '<select hidden data-filter="'+d.id+'" aria-label="'+esc(d.name)+'"'+(disabled?' disabled':'')+'><option value="">'+esc(d.name)+'</option>'+options+'</select>'+
+  '<button type="button" class="filter-trigger" data-filter-trigger="'+d.id+'" aria-haspopup="listbox" aria-expanded="false" title="'+esc(disabled?'请先选择'+d.parent:caption)+'"'+(disabled?' disabled':'')+'><span>'+esc(caption)+'</span><span aria-hidden="true">⌄</span></button></div>';
+}
+function selectFilter(dim,value){
+ if(dim==="style"||dim==="theme")delete state.filters[dim+"Detail"];
+ if(value)state.filters[dim]=value;
+ else delete state.filters[dim];
+ state.page=1;
+ if(state.serverPagination)renderFilters();
+ render();
+ document.querySelector('[data-filter-trigger="'+dim+'"]')?.focus();
+}
 function renderFilters(){
  closeFilterPopover();
- $("#filters").innerHTML=ATLAS.taxonomy.map((d,i)=>'<div class="filter-control"'+(!state.filtersExpanded&&i>=3&&!state.filters[d.id]?' hidden':'')+'><select hidden data-filter="'+d.id+'" aria-label="'+esc(d.name)+'"><option value="">'+esc(d.name)+'</option>'+groupedOptions(d.id,state.filters[d.id])+'</select><button class="filter-trigger" data-filter-trigger="'+d.id+'" aria-haspopup="listbox" aria-expanded="false"><span>'+esc(state.filters[d.id]?d.name+' · '+state.filters[d.id]:d.name)+'</span><span aria-hidden="true">⌄</span></button></div>').join("");
- $("#toggleFilters").textContent=state.filtersExpanded?"收起筛选":"更多筛选";$("#toggleFilters").setAttribute("aria-expanded",String(state.filtersExpanded));const count=Object.values(state.filters).filter(Boolean).length;$("#filterSummary").textContent=count?"已选 "+count+" 个条件":"";
+ const traits=["gender","clothing","hairstyle","mood","makeup"].map(id=>ATLAS.taxonomy.find(d=>d.id===id));
+ $("#filters").innerHTML='<div class="filter-categories">'+linkedFilters().map(filterControl).join("")+'</div>'+
+  '<div class="filter-traits">'+traits.map(filterControl).join("")+'</div>';
  const old=$("#projectFilter").value;$("#projectFilter").innerHTML='<option value="">灵感集</option>'+allProjects().map(p=>'<option>'+esc(p)+'</option>').join("");$("#projectFilter").value=old;
 }
 function closeFilterPopover(focus=false){const popup=$("#filterPopover");if(!popup)return;const trigger=document.querySelector('[data-filter-trigger="'+popup.dataset.dimension+'"]');popup.remove();trigger?.setAttribute("aria-expanded","false");if(focus)trigger?.focus()}
-function openFilterPopover(trigger){const dim=trigger.dataset.filterTrigger;if($("#filterPopover")?.dataset.dimension===dim){closeFilterPopover(true);return}closeFilterPopover();const d=ATLAS.taxonomy.find(d=>d.id===dim),popup=document.createElement("div");popup.id="filterPopover";popup.className="filter-popover";popup.dataset.dimension=dim;popup.innerHTML='<input class="filter-search" aria-label="搜索'+esc(d.name)+'标签" placeholder="搜索'+esc(d.name)+'标签"><div class="filter-options" role="listbox" aria-label="'+esc(d.name)+'"></div>';document.body.append(popup);trigger.setAttribute("aria-expanded","true");const search=popup.querySelector("input"),list=popup.querySelector(".filter-options");
-const options=[{name:"不限"+d.name,value:"",group:""},...[...new Map(state.labels.filter(t=>t.dimension===dim).map(t=>[t.name,t])).values()].sort((a,b)=>(a.groupName||"").localeCompare(b.groupName||"","zh-CN")||a.name.localeCompare(b.name,"zh-CN")).map(t=>({name:t.name,value:t.name,group:t.groupName||"自定义"}))];
-function update(){const q=search.value.trim().toLowerCase();let group=null;list.innerHTML=options.filter(t=>!q||t.name.toLowerCase().includes(q)||t.group.toLowerCase().includes(q)).map(t=>{let head=t.group&&group!==t.group?'<div class="filter-group">'+esc(t.group)+'</div>':"";group=t.group;return head+'<button role="option" aria-selected="'+String((state.filters[dim]||"")===t.value)+'" data-value="'+esc(t.value)+'">'+esc(t.name)+'</button>'}).join("")||'<p class="filter-empty">没有匹配的标签</p>'}update();search.oninput=update;
-list.onclick=e=>{const option=e.target.closest("[data-value]");if(!option)return;state.filters[dim]=option.dataset.value;state.page=1;render();document.querySelector('[data-filter-trigger="'+dim+'"]')?.focus()};popup.onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();closeFilterPopover(true)}else if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();const buttons=[...list.querySelectorAll("button")],index=buttons.indexOf(document.activeElement);buttons[(index+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length]?.focus()}};
-const rect=trigger.getBoundingClientRect(),width=Math.min(Math.max(rect.width,240),window.innerWidth-24),below=window.innerHeight-rect.bottom-12,above=rect.top-12,space=Math.max(100,Math.min(300,Math.max(below,above)));popup.style.width=width+"px";popup.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12))+"px";popup.style.maxHeight=space+"px";if(below>=Math.min(300,above))popup.style.top=rect.bottom+6+"px";else popup.style.bottom=window.innerHeight-rect.top+6+"px";search.focus()}
-$("#toggleFilters").onclick=()=>{state.filtersExpanded=!state.filtersExpanded;renderFilters()};$("#filters").onclick=e=>{const trigger=e.target.closest("[data-filter-trigger]");if(trigger)openFilterPopover(trigger)};
+function openFilterPopover(trigger){
+ const dim=trigger.dataset.filterTrigger;
+ if(trigger.disabled)return;
+ if($("#filterPopover")?.dataset.dimension===dim){closeFilterPopover(true);return}
+ closeFilterPopover();
+ const linked=linkedFilters().find(d=>d.id===dim),d=linked||ATLAS.taxonomy.find(d=>d.id===dim);
+ const popup=document.createElement("div");
+ popup.id="filterPopover";popup.className="filter-popover";popup.dataset.dimension=dim;
+ const choices=linked?d.values.map(name=>({name,value:name,group:""})):
+  [...new Map(state.labels.filter(t=>t.dimension===dim).map(t=>[t.name,t])).values()]
+  .sort((a,b)=>(a.groupName||"").localeCompare(b.groupName||"","zh-CN")||a.name.localeCompare(b.name,"zh-CN"))
+  .map(t=>({name:t.name,value:t.name,group:t.groupName||"自定义"}));
+ const pageSize=linked?8:Infinity,selected=state.filters[dim];
+ const searchable=!linked||choices.length>pageSize;
+ const paged=choices.length>pageSize;
+ if(!linked)choices.unshift({name:"不限"+d.name,value:"",group:""});
+ popup.innerHTML=(searchable?'<input class="filter-search" aria-label="搜索'+esc(d.name)+'" placeholder="搜索'+esc(d.name)+'">':'')+
+  '<div class="filter-options" role="listbox" aria-label="'+esc(d.name)+'"></div>'+
+  (paged?'<div class="filter-pages"><button type="button" data-step="-1" aria-label="上一页">‹</button><span role="status"></span><button type="button" data-step="1" aria-label="下一页">›</button></div>':'')+
+  (linked&&selected?'<button type="button" class="filter-clear">清除'+esc(d.name)+'</button>':'');
+ document.body.append(popup);trigger.setAttribute("aria-expanded","true");
+ const search=popup.querySelector("input"),list=popup.querySelector(".filter-options"),pager=popup.querySelector(".filter-pages");
+ let page=paged?Math.floor(Math.max(0,choices.findIndex(t=>t.value===selected))/pageSize):0;
+ function update(){
+  const q=search?.value.trim().toLowerCase();
+  const matches=q?choices.filter(t=>t.name.toLowerCase().includes(q)||t.group.toLowerCase().includes(q)):choices;
+  let group=null;
+  const visible=paged?matches.slice(page*pageSize,(page+1)*pageSize):matches;
+  list.innerHTML=visible.map(t=>{
+   const head=t.group&&group!==t.group?'<div class="filter-group">'+esc(t.group)+'</div>':"";
+   group=t.group;
+   return head+'<button type="button" role="option" aria-selected="'+String((selected||"")===t.value)+'" data-value="'+esc(t.value)+'">'+esc(t.name)+'</button>';
+  }).join("")||'<p class="filter-empty">没有匹配的标签</p>';
+  list.scrollTop=0;
+  if(pager){
+   const pages=Math.ceil(matches.length/pageSize);
+   pager.hidden=pages<=1;
+   pager.querySelector("span").textContent=(page+1)+" / "+pages;
+   pager.firstElementChild.disabled=page===0;
+   pager.lastElementChild.disabled=page+1>=pages;
+  }
+ }
+ update();
+ if(search)search.oninput=()=>{page=0;update()};
+ if(pager)pager.onclick=e=>{if(e.target.dataset.step){page+=Number(e.target.dataset.step);update()}};
+ const clear=popup.querySelector(".filter-clear");
+ if(clear)clear.onclick=()=>selectFilter(dim,"");
+ list.onclick=e=>{
+  const option=e.target.closest("[data-value]");
+  if(option)selectFilter(dim,linked&&selected===option.dataset.value?"":option.dataset.value);
+ };
+ popup.onkeydown=e=>{
+  if(e.key==="Escape"){e.preventDefault();closeFilterPopover(true)}
+  else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+   e.preventDefault();
+   const buttons=[...list.querySelectorAll("button")],index=buttons.indexOf(document.activeElement);
+   buttons[(index+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length]?.focus();
+  }
+ };
+ const rect=trigger.getBoundingClientRect(),width=Math.min(Math.max(rect.width,220),window.innerWidth-24);
+ const below=window.innerHeight-rect.bottom-12,above=rect.top-12,limit=linked?420:300;
+ popup.style.width=width+"px";popup.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12))+"px";
+ popup.style.maxHeight=Math.max(100,Math.min(limit,Math.max(below,above)))+"px";
+ if(below>=Math.min(limit,above))popup.style.top=rect.bottom+6+"px";else popup.style.bottom=window.innerHeight-rect.top+6+"px";
+ (search||list.querySelector('[aria-selected="true"]')||list.querySelector('button'))?.focus({preventScroll:true});
+}
+$("#filters").onclick=e=>{const trigger=e.target.closest("[data-filter-trigger]");if(trigger)openFilterPopover(trigger)};
 document.addEventListener("pointerdown",e=>{document.querySelectorAll(".project-picker").forEach(root=>{if(!root.contains(e.target)){root.querySelector(".project-popup").hidden=true;root.querySelector(".project-trigger").setAttribute("aria-expanded","false")}});if(!e.target.closest("#filterPopover")&&!e.target.closest("[data-filter-trigger]"))closeFilterPopover()});window.addEventListener("resize",()=>closeFilterPopover());window.addEventListener("scroll",e=>{if(!e.target.closest?.("#filterPopover"))closeFilterPopover()},true);
 function filtered(){
  if(state.serverPagination)return state.roles;
  const q=$("#search").value.trim().toLowerCase(),p=$("#projectFilter").value;
- let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&Object.entries(state.filters).every(([dim,n])=>!n||r.tags.some(t=>t.dimension===dim&&t.name===n))&&(!q||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
+ const theme=ATLAS.taxonomy.find(d=>d.id==="theme");
+ const themeNames=new Map(["theme","themeDetail"].map(key=>[key,themeFilterNames(theme,key,state.filters[key])]));
+ function matches(tags,[key,value]){
+  const dim=key==="styleDetail"?"style":key==="themeDetail"?"theme":key;
+  return !value||tags.some(t=>t.dimension===dim&&(dim==="theme"?
+   themeNames.get(key).includes(t.name)||key==="theme"&&t.groupName===value:t.name===value));
+ }
+ let list=state.roles.filter(r=>(!p||roleProjects(r).includes(p))&&Object.entries(state.filters).every(pair=>matches(r.tags,pair))&&(!q||[r.id,r.name,r.filename,...roleProjects(r),r.generationPrompt,r.description,...r.tags.map(t=>t.name)].join(" ").toLowerCase().includes(q)));
  const sort=$("#sort").value;list.sort((a,b)=>sort==="id"?a.id.localeCompare(b.id):sort==="name"?a.name.localeCompare(b.name,"zh-CN"):b.createdAt.localeCompare(a.createdAt));return list;
 }
 function gcd(a,b){return b?gcd(b,a%b):a}
@@ -259,7 +365,7 @@ function renderAuxiliary(){
   if(state.serverPagination){const p=state.pagination;$("#content").insertAdjacentHTML("beforeend",'<nav class="gallery-pagination"><span>共 '+p.total+' 项 · '+p.page+' / '+p.pages+'</span><button id="recyclePrevious" '+(p.page===1?'disabled':'')+'>上一页</button><button id="recycleNext" '+(p.page===p.pages?'disabled':'')+'>下一页</button><span class="muted">全选仅选择当前页</span></nav>');$("#recyclePrevious").onclick=()=>{state.page--;render()};$("#recycleNext").onclick=()=>{state.page++;render()}}
  }else if(state.view==="taxonomy"){
   $("#content").innerHTML=ATLAS.taxonomy.map(d=>{
-   const tags=state.labels.filter(t=>t.dimension===d.id),groups=[...new Set(tags.map(t=>tagGroup(ATLAS.taxonomy,t)))];
+   const tags=state.labels.filter(t=>t.dimension===d.id&&(d.id!=="style"||styleCatalog(ATLAS.taxonomy).families.includes(t.groupName))),groups=d.id==="style"?styleCatalog(ATLAS.taxonomy).families:[...new Set(tags.map(t=>tagGroup(ATLAS.taxonomy,t)))];
    return '<section class="panel"><div class="category-head"><div><h3>'+esc(d.name)+'</h3><span class="muted small">'+esc(d.description||"固定父类别")+' · '+tags.length+' 个子标签</span></div><button data-add-tag="'+d.id+'">＋ 添加子标签</button></div>'+groups.map(g=>'<div class="tag-group"><h4>'+esc(g)+'</h4>'+tags.filter(t=>(tagGroup(ATLAS.taxonomy,t))===g).map(t=>'<span class="chip">'+esc(t.name)+'</span>').join("")+'</div>').join("")+'</section>';
   }).join("");
  }else{
@@ -320,21 +426,85 @@ function projectList(){return ""}
 function projectPicker(id,names=["未分组"]){return '<div class="project-picker" id="'+id+'"><button type="button" class="project-trigger" aria-expanded="false" aria-haspopup="dialog"><span>'+esc(names.join("、")||"选择灵感集")+'</span><span aria-hidden="true">⌄</span></button><div class="project-popup" hidden><input class="project-search" aria-label="搜索灵感集" placeholder="搜索灵感集"><div class="project-options">'+allProjects().map(n=>'<label class="project-option"><input type="checkbox" value="'+esc(n)+'" '+(names.includes(n)?'checked':'')+'>'+esc(n)+'</label>').join("")+'</div><div class="project-add"><input placeholder="新灵感集名称" maxlength="40"><button type="button">添加</button></div></div></div>'}
 function selectedProjects(id){return [...document.querySelectorAll("#"+id+" .project-option input:checked")].map(i=>i.value)}
 function wireProjects(id){const root=$("#"+id),trigger=root.querySelector(".project-trigger"),popup=root.querySelector(".project-popup"),search=root.querySelector(".project-search");const summary=()=>{trigger.querySelector("span").textContent=selectedProjects(id).join("、")||"选择灵感集"};const close=()=>{popup.hidden=true;trigger.setAttribute("aria-expanded","false")};trigger.onclick=()=>{popup.hidden=!popup.hidden;trigger.setAttribute("aria-expanded",String(!popup.hidden));if(!popup.hidden)search.focus()};root.onchange=summary;search.oninput=()=>{const q=search.value.normalize("NFKC").trim().toLowerCase();root.querySelectorAll(".project-option").forEach(label=>label.hidden=!label.textContent.toLowerCase().includes(q))};root.onkeydown=e=>{if(e.key==="Escape"&&!popup.hidden){e.preventDefault();e.stopPropagation();close();trigger.focus()}};summary();root.querySelector(".project-add button").onclick=()=>{const input=root.querySelector(".project-add input"),name=input.value.normalize("NFKC").trim();if(!name)return;if(name.length>40||/[<>\x00-\x1f]/.test(name)){toast("灵感集名称无效");return}const existing=[...root.querySelectorAll(".project-option input")].find(i=>i.value===name);if(existing)existing.checked=true;else{const label=document.createElement("label");label.className="project-option";const box=document.createElement("input");box.type="checkbox";box.value=name;box.checked=true;label.append(box,document.createTextNode(name));root.querySelector(".project-options").append(label)}input.value="";search.value="";search.oninput();summary()};root.querySelector(".project-add input").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();root.querySelector(".project-add button").click()}}}
-function tagAdder(dim="style"){return '<div class="tag-add-row"><select id="tagDimension">'+ATLAS.taxonomy.map(d=>'<option value="'+d.id+'" '+(d.id===dim?"selected":"")+'>'+esc(d.name)+'</option>').join("")+'</select><input id="tagName" placeholder="输入或选择子标签" list="tagNames" maxlength="40"><button type="button" id="addTag">添加</button></div><datalist id="tagNames"></datalist><div id="tagSuggestions" class="tag-suggestions"></div>'}
-function wireTagOptions(){const update=()=>{
- const dim=$("#tagDimension").value,d=ATLAS.taxonomy.find(t=>t.id===dim);$("#tagNames").innerHTML=state.labels.filter(t=>t.dimension===dim).map(t=>'<option value="'+esc(t.name)+'" label="'+esc(t.groupName||"自定义")+'">').join("");
- const context=state.editTags.filter(t=>t.dimension===dim).flatMap(t=>d.refinements?.[t.name]||[]),fallback=dim==="theme"?["仙子","魔女","剑仙","女巫","法师","太空舰长","森林","城堡"]:d.groups.flatMap(g=>g.values).slice(0,8),suggestions=[...new Set(context.length?context:fallback)].filter(n=>!state.editTags.some(t=>t.dimension===dim&&t.name===n));
- $("#tagSuggestions").innerHTML=suggestions.length?'<span class="small muted">细分参考（按画面选择）</span><div class="chips">'+suggestions.slice(0,12).map(n=>'<button type="button" data-suggest-tag="'+esc(n)+'">'+esc(n)+'</button>').join("")+"</div>":"";
- };$("#tagDimension").onchange=update;update();$("#tagSuggestions").onclick=e=>{const b=e.target.closest("[data-suggest-tag]");if(b){$("#tagName").value=b.dataset.suggestTag;$("#addTag").click();update()}}}
+function tagAdder(dim="style"){return '<div id="styleEditor"></div><div class="tag-add-row"><select id="tagDimension">'+ATLAS.taxonomy.map(d=>'<option value="'+d.id+'" '+(d.id===dim?"selected":"")+'>'+esc(d.name)+'</option>').join("")+'</select><input id="tagName" placeholder="输入或选择子标签" list="tagNames" maxlength="40"><button type="button" id="addTag">添加</button></div><datalist id="tagNames"></datalist><div id="tagSuggestions" class="tag-suggestions"></div>'}
+function wireTagOptions(){
+ let themeFamily=state.editTags.filter(t=>t.dimension==="theme").map(t=>tagGroup(ATLAS.taxonomy,t)).find(name=>ATLAS.taxonomy.find(d=>d.id==="theme").groups.some(g=>g.name===name))||"";
+ const update=()=>{
+  const dim=$("#tagDimension").value,d=ATLAS.taxonomy.find(t=>t.id===dim);
+  const styles=styleCatalog(ATLAS.taxonomy),family=styles.primary(state.editTags);
+  const isStyle=dim==="style",isTheme=dim==="theme";
+  const group=isTheme&&d.groups.find(g=>g.name===themeFamily);
+  const options=isTheme?(group?.values||[]).map(name=>({name,groupName:themeFamily})):isStyle?styleTerms(family).map(name=>({name,groupName:family})):state.labels.filter(t=>t.dimension===dim);
+  $("#tagNames").innerHTML=options.map(t=>'<option value="'+esc(t.name)+'" label="'+esc(t.groupName||"自定义")+'">').join("");
+  const picker=$("#styleEditor");
+  picker.hidden=!isStyle&&!isTheme;
+  picker.innerHTML=isStyle?styleChoices(family,"data-edit-family")+'<p class="form-note">单选画风，最多添加三个细分标签。切换画风将清除原画风的细分选择。</p>':"";
+  if(isTheme){
+   picker.innerHTML='<label>题材大类<select id="themeFamily"><option value="">请选择题材</option>'+d.groups.map(g=>'<option'+(g===group?' selected':'')+'>'+esc(g.name)+'</option>').join("")+'</select></label>';
+   $("#themeFamily").onchange=e=>{themeFamily=e.target.value;$("#tagName").value="";update()};
+  }
+  const input=$("#tagName");
+  input.disabled=$("#addTag").disabled=isStyle&&!family;
+  input.placeholder=input.disabled?"请先选择画风":"输入或选择子标签";
+  const context=state.editTags.filter(t=>t.dimension===dim).flatMap(t=>d.refinements?.[t.name]||[]);
+  const fallback=d.groups.flatMap(g=>g.values).slice(0,8);
+  const list=isStyle||isTheme?options.map(t=>t.name):context.length?context:fallback;
+  const suggestions=[...new Set(list)].filter(n=>!state.editTags.some(t=>t.dimension===dim&&t.name===n));
+  $("#tagSuggestions").innerHTML=suggestions.length?'<span class="small muted">'+(isStyle?'细分画风 · 已选 '+styles.details(state.editTags).length+' / 3':'细分参考（按画面选择）')+'</span><div class="chips">'+suggestions.slice(0,12).map(n=>'<button type="button" data-suggest-tag="'+esc(n)+'">'+esc(n)+'</button>').join("")+"</div>":"";
+ };
+ $("#tagDimension").onchange=()=>{$("#tagName").value="";update()};
+ $("#tagSuggestions").onclick=e=>{const b=e.target.closest("[data-suggest-tag]");if(b){$("#tagName").value=b.dataset.suggestTag;$("#addTag").click()}};
+ update();
+ return update;
+}
 function wireManualTags(errorSelector){
- const draw=()=>{$("#editTags").innerHTML=state.editTags.map((t,i)=>'<button type="button" data-remove-tag="'+i+'">'+esc(t.name)+' ×</button>').join("");$("#editTags").querySelectorAll("button").forEach(b=>b.onclick=()=>{state.editTags.splice(Number(b.dataset.removeTag),1);draw()})};draw();
- const commitPendingTag=()=>{const t={dimension:$("#tagDimension").value,name:$("#tagName").value.normalize("NFKC").trim()};if(t.name&&!state.editTags.some(x=>x.dimension===t.dimension&&x.name.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"")===t.name.toLocaleLowerCase().replace(/\s+/g,""))){if(t.name.length>40||/[<>\x00-\x1f]/.test(t.name)){$(errorSelector).textContent="子标签为1至40个有效字符";return false}state.editTags.push(t);draw()}$("#tagName").value="";return true};
+ const styles=styleCatalog(ATLAS.taxonomy),update=wireTagOptions();
+ const showError=message=>{$(errorSelector).textContent=message;return false};
+ function draw(){
+  $(errorSelector).textContent="";
+  $("#editTags").innerHTML=state.editTags.map((t,i)=>'<button type="button" data-remove-tag="'+i+'">'+esc(t.name)+' ×</button>').join("");
+  $("#editTags").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+   const i=Number(b.dataset.removeTag),t=state.editTags[i];
+   if(t.dimension==="style"&&styles.families.includes(t.name))setFamily("");
+   else {state.editTags.splice(i,1);draw()}
+  });
+  update();
+ }
+ function setFamily(name){
+  state.editTags=state.editTags.filter(t=>t.dimension!=="style");
+  if(name)state.editTags.unshift({dimension:"style",name,groupName:name});
+  $("#tagName").value="";draw();
+ }
+ $("#styleEditor").onclick=e=>{
+  const family=e.target.closest("[data-edit-family]")?.dataset.editFamily;
+  if(family)setFamily(family===styles.primary(state.editTags)?"":family);
+ };
+ function commitPendingTag(){
+  const input=$("#tagName"),t={dimension:$("#tagDimension").value,name:input.value.normalize("NFKC").trim()};
+  if(!t.name)return true;
+  if(t.name.length>40||/[<>\x00-\x1f]/.test(t.name))return showError("子标签为1至40个有效字符");
+  if(t.dimension==="theme"&&$("#themeFamily")?.value)t.groupName=$("#themeFamily").value;
+  if(t.dimension==="style"){
+   t.name=styles.canonical(t.name);
+   t.groupName=styles.primary(state.editTags);
+   if(!t.groupName||styles.families.includes(t.name))return showError("请在上方选择主要画风");
+   const group=styles.family(t.name)||state.labels.find(l=>l.dimension==="style"&&l.name===t.name&&styles.families.includes(l.groupName))?.groupName;
+   if(group&&group!==t.groupName)return showError("该标签属于「"+group+"」，请先切换画风");
+  }
+  const key=n=>n.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"");
+  if(!state.editTags.some(x=>x.dimension===t.dimension&&key(x.name)===key(t.name))){
+   if(t.dimension==="style"&&styles.details(state.editTags).length>=3)return showError("最多添加三个细分画风，请先移除一个");
+   state.editTags.push(t);draw();
+  }
+  input.value="";return true;
+ }
+ draw();
  $("#addTag").onclick=commitPendingTag;$("#tagName").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();commitPendingTag()}};
  return commitPendingTag;
 }
 function editRole(r,uploadContext=null){
  state.editTags=r.tags.map(t=>({...t}));
- modal("编辑素材",'<form id="editForm"><div class="row"><label>素材名<input name="name" value="'+esc(r.name)+'" required maxlength="180"></label><div><label>灵感集</label>'+projectPicker("editProjects",roleProjects(r))+'</div></div>'+projectList()+'<label>描述<textarea name="description" maxlength="1200">'+esc(r.description)+'</textarea></label><label>提示词<textarea name="generationPrompt" maxlength="12000">'+esc(r.generationPrompt)+'</textarea></label><h3>标签</h3><div id="editTags" class="editor-tags"></div>'+tagAdder()+'<p class="form-note">输入或选择子标签，按 Enter 或点击添加。直接保存也会收录输入的新标签。点击已有标签可移除。</p><p id="formError" class="error"></p><div class="dialog-actions">'+analysisModelSelect("editAnalysisModel")+'<button type="button" id="editAnalyze" '+(!canAnalyze()?"disabled":"")+'>模型分析</button><button class="primary" id="saveRole">保存</button></div></form>');wireTagOptions();
+ modal("编辑素材",'<form id="editForm"><div class="row"><label>素材名<input name="name" value="'+esc(r.name)+'" required maxlength="180"></label><div><label>灵感集</label>'+projectPicker("editProjects",roleProjects(r))+'</div></div>'+projectList()+'<label>描述<textarea name="description" maxlength="1200">'+esc(r.description)+'</textarea></label><label>提示词<textarea name="generationPrompt" maxlength="12000">'+esc(r.generationPrompt)+'</textarea></label><h3>标签</h3><div id="editTags" class="editor-tags"></div>'+tagAdder()+'<p class="form-note">输入或选择子标签，按 Enter 或点击添加。直接保存也会收录输入的新标签。点击已有标签可移除。</p><p id="formError" class="error"></p><div class="dialog-actions">'+analysisModelSelect("editAnalysisModel")+'<button type="button" id="editAnalyze" '+(!canAnalyze()?"disabled":"")+'>模型分析</button><button class="primary" id="saveRole">保存</button></div></form>');
  if(!uploadContext)watchAssetRevision(r,$("#editForm"),true);
  if(uploadContext){$("#closeModal").onclick=()=>{uploadContext.item.editing=false;$("#modal").close()};$("#editAnalyze").hidden=true;const modelField=$("#editAnalysisModel")?.closest("label");if(modelField)modelField.hidden=true;$("#saveRole").textContent="应用编辑";const note=document.createElement("p");note.className="form-note";note.textContent="编辑只更新这张素材的草稿，返回任务后点击保存才进入素材库。";$("#editForm").prepend(note);const back=document.createElement("button");back.type="button";back.textContent="返回任务";back.onclick=()=>openUploadTask(uploadContext.job);$("#saveRole").before(back)}
  wireProjects("editProjects");wireAnalysisLocks(r);
@@ -342,7 +512,13 @@ function editRole(r,uploadContext=null){
  $("#editForm").onsubmit=async e=>{e.preventDefault();if(!commitPendingTag())return;$("#saveRole").disabled=true;try{const b=Object.fromEntries(new FormData(e.currentTarget));if(uploadContext&&!uploadContext.item.role){Object.assign(uploadContext.item,b,{tags:state.editTags.map(t=>({...t})),projectNames:selectedProjects("editProjects"),edited:true});openUploadTask(uploadContext.job);toast("草稿已更新");return}const result=await api(assetPath(r),{method:"PATCH",body:JSON.stringify({...b,analysisLocks:selectedAnalysisLocks(),projectNames:selectedProjects("editProjects"),groupingMode:"manual",identity:r.identity,revision:r.revision,tags:state.editTags})});if(uploadContext){uploadContext.item.role=result.role;await refresh(true);openUploadTask(uploadContext.job);toast("草稿已更新")}else{await refresh(true);details(result.role);toast("素材已保存")}}catch(e){$("#formError").textContent=e.message;$("#saveRole").disabled=false}};
  $("#editAnalyze").onclick=async()=>{if(!commitPendingTag())return;const button=$("#editAnalyze");button.disabled=true;button.textContent="正在分析…";$("#saveRole").disabled=true;try{const fields=Object.fromEntries(new FormData($("#editForm")));const saved=await api(assetPath(r),{method:"PATCH",body:JSON.stringify({...fields,analysisLocks:selectedAnalysisLocks(),projectNames:selectedProjects("editProjects"),groupingMode:"manual",identity:r.identity,revision:r.revision,tags:state.editTags})});r=saved.role;const result=await analyzeAsset(r,$("#editAnalysisModel")?.value,true);analysisReview(r,result)}catch(e){$("#formError").textContent=e.message;button.disabled=false;button.textContent="模型分析";$("#saveRole").disabled=false}};
 }
-function tagDialog(dimension){modal("添加子标签",'<form id="tagForm"><label>输入或选择子标签<input id="tagName" name="name" list="tagNames" maxlength="40" required></label><datalist id="tagNames">'+labelOptions(dimension).map(n=>'<option value="'+esc(n)+'">').join("")+'</datalist><p id="formError" class="error"></p><div class="dialog-actions"><button class="primary">保存</button></div></form>');$("#tagForm").onsubmit=async e=>{e.preventDefault();try{await post("/api/tags",{dimension,name:$("#tagName").value});await refresh(true);$("#modal").close();toast("子标签已保存")}catch(error){$("#formError").textContent=error.message}}}
+function tagDialog(dimension){modal("添加子标签",'<form id="tagForm">'+(dimension==="style"?'<label>主要画风<select id="newStyleFamily" required><option value="">请选择画风</option>'+styleCatalog(ATLAS.taxonomy).families.map(n=>'<option>'+esc(n)+'</option>').join("")+'</select></label>':"")+'<label>输入或选择子标签<input id="tagName" name="name" list="tagNames" maxlength="40" required></label><datalist id="tagNames">'+labelOptions(dimension).map(n=>'<option value="'+esc(n)+'">').join("")+'</datalist><p id="formError" class="error"></p><div class="dialog-actions"><button class="primary">保存</button></div></form>');$("#tagForm").onsubmit=async e=>{e.preventDefault();try{const groupName=$("#newStyleFamily")?.value;
+ if(dimension==="style"){
+  const styles=styleCatalog(ATLAS.taxonomy),name=styles.canonical($("#tagName").value.trim());
+  if(!groupName)throw Error("请选择画风");
+  if(styles.family(name)||state.labels.some(t=>t.dimension==="style"&&t.name===name))throw Error("这个画风或标签已存在");
+ }
+ await post("/api/tags",{dimension,name:$("#tagName").value,groupName});await refresh(true);$("#modal").close();toast("子标签已保存")}catch(error){$("#formError").textContent=error.message}}}
 function newProject(){modal("新建灵感集",'<form id="projectForm"><label>灵感集<input name="name" maxlength="40" required></label><p id="formError" class="error"></p><div class="dialog-actions"><button class="primary">保存</button></div></form>');$("#projectForm").onsubmit=async e=>{e.preventDefault();try{await post("/api/projects",{name:e.currentTarget.elements.name.value});await refresh(true);$("#modal").close();toast("灵感集已创建")}catch(error){$("#formError").textContent=error.message}}}
 $("#content").addEventListener("submit",e=>{if(e.target.id!=="pageJumpForm")return;e.preventDefault();const input=$("#pageJumpInput"),page=Number(input.value),max=state.serverPagination?state.pagination.pages:Math.max(1,Math.ceil(filtered().length/galleryPageSize()));if(!Number.isInteger(page)||page<1||page>max){input.setCustomValidity("请输入 1 至 "+max+" 的整数页码");input.reportValidity();return}state.page=page;render();window.scrollTo({top:0,behavior:"smooth"})});
 $("#content").addEventListener("input",e=>{if(e.target.id==="pageJumpInput")e.target.setCustomValidity("")});
@@ -361,7 +537,7 @@ $("#content").onclick=async e=>{
  if(el.dataset.page){state.page+=Number(el.dataset.page);render();window.scrollTo({top:0,behavior:"smooth"})}
 };
 document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{state.view=b.dataset.view;state.page=1;render()});
-$("#filters").onchange=e=>{state.filters[e.target.dataset.filter]=e.target.value;state.page=1;render()};
+$("#filters").onchange=e=>{if(e.target.dataset.filter)selectFilter(e.target.dataset.filter,e.target.value)};
 ["search","projectFilter","sort"].forEach(id=>$("#"+id).addEventListener(id==="search"?"input":"change",()=>{state.page=1;render()}));
 $("#selectAll").onclick=()=>{const select=$("#selectAll").getAttribute("aria-pressed")!=="true";for(const r of visibleGalleryRoles())select?state.selected.add(r.identity):state.selected.delete(r.identity);render()};
 $("#downloadButton").onclick=async()=>{const items=state.roles.filter(r=>state.selected.has(r.identity)).map(r=>({identity:r.identity,revision:r.revision}));if(!items.length||state.downloadBusy)return;state.downloadBusy=true;selection();const button=$("#downloadButton");button.textContent="正在打包…";let completed=0;try{for(let i=0;i<items.length;i+=200){const r=await fetch("/api/assets/batch-download",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({items:items.slice(i,i+200)})});if(!r.ok){const b=await r.json();throw new Error(b.error||"下载失败")}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="拾光图鉴素材"+(items.length>200?"-"+(i/200+1):"")+".zip";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);completed+=Math.min(200,items.length-i)}toast("已下载 "+completed+" 张素材")}catch(error){toast(error.message)}finally{state.downloadBusy=false;button.textContent="批量下载";selection()}};

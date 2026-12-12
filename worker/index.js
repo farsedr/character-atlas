@@ -33,19 +33,58 @@ async function tagRegistry(env,owner){
  }
  return known;
 }
-async function registry(env,owner){return [...(await tagRegistry(env,owner)).values()];}
-async function canonicalTags(env,input,source="manual",owner,known){
+async function registry(env,owner){
+ return [...(await tagRegistry(env,owner)).values()].filter(t=>t.dimension!=="style"||!styles.families.includes(t.name));
+}
+const styles=styleCatalog(SEED.taxonomy);
+
+// Old clients send a detail as primary and up to five secondary tags.
+function normalizeModelStyle(primary,secondary){
+ const values=[primary,...secondary].map(n=>styles.canonical(n));
+ const family=styles.family(values[0]);
+ if(!family)throw new HttpError(502,'无法识别主要画风，请从六种画风中选择或重新分析');
+ const details=[...new Set(values)].filter(n=>!styles.families.includes(n)&&!wrongStyleDimension.has(n)&&(!styles.family(n)||styles.family(n)===family));
+ return {primary:family,secondary:details.slice(0,3)};
+}
+const wrongStyleDimension=new Set(['东方古风','古风','仙侠','赛博朋克','唐代','现代','未来','清冷','甜美','神秘','暖色','低饱和','高对比','逆光','柔光','电影布光']);
+function checkStyleSelection(tags){
+ const selected=tags.filter(t=>t.dimension==='style');
+ if(!selected.length)return;
+ if(selected.filter(t=>styles.families.includes(t.name)).length>1)throw new HttpError(400,'每张图片只能选一种主要画风');
+ const family=styles.primary(selected);
+ if(family&&selected.some(t=>t.groupName&&styles.families.includes(t.groupName)&&t.groupName!==family))throw new HttpError(400,'细分标签与所选画风不一致');
+ if(styles.details(selected).length>3)throw new HttpError(400,'每张图片最多添加三个画风细分标签');
+}
+function mergeAnalysisTags(existing,accepted){
+ const primary=styles.primary(existing);
+ const result=[...existing];
+ const details=new Set(styles.details(existing)),proposed=styles.primary(accepted);
+ for(const t of accepted){
+  if(t.dimension==='style'){
+   if(styles.families.includes(t.name)){
+    if(primary&&primary!==t.name)continue;
+   }else{
+    if(details.size>=3||details.has(t.name)||primary&&primary!==proposed)continue;
+    details.add(t.name);
+   }
+  }
+  if(!existing.some(e=>e.dimension===t.dimension&&normalize(e.name)===normalize(t.name)))result.push(t);
+ }
+ return result;
+}
+async function canonicalTags(env,input,source="manual",owner,known,restore=false){
  if(!Array.isArray(input)||input.length>120)throw new HttpError(400,"最多120个标签");
  if(!input.length)return [];
  known??=await tagRegistry(env,owner);
  const seen=new Set(),tags=[];
+ const family=styles.primary(input.filter(t=>t&&typeof t.name==="string").map(t=>t.dimension==="style"?{...t,name:styles.canonical(t.name.trim())}:t));
  for(const t of input){
   if(!t||!dimensionIds.includes(t.dimension))throw new HttpError(400,"只能在固定父类别下添加子标签");
-  const supplied=clean(t.name),key=t.dimension+":"+normalize(supplied);
+  const rawName=clean(t.name),supplied=t.dimension==="style"&&!restore?styles.canonical(rawName):rawName,key=t.dimension+":"+normalize(supplied);
   if(seen.has(key))continue;
   seen.add(key);
   const found=known.get(key),name=found?.name||supplied;
-  tags.push({dimension:t.dimension,name,groupName:clean(tagGroup(SEED.taxonomy,{...t,name,groupName:found?.groupName||t.groupName})),source});
+  tags.push({dimension:t.dimension,name,groupName:clean(tagGroup(SEED.taxonomy,{...t,name,groupName:found?.groupName||t.groupName||(t.dimension==="style"?family:"")})),source});
  }
  return tags;
 }
@@ -58,7 +97,7 @@ function bodyRole(row){
  const id=r.relatedAssetIdentity||r.uploadDraft&&r.uploadMode==="collection"?"collection":publicId(row.display_number);
  return {id,identity:row.id,uploadDraft:!!r.uploadDraft,cancelPending:!!r.cancelPending,uploadBatch:r.uploadBatch||"",...(r.uploadRequestId?{uploadRequestId:r.uploadRequestId}:{}),relatedAssetIdentity:r.relatedAssetIdentity||"",uploadAutoAnalyze:!!r.uploadAutoAnalyze,uploadSettings:r.uploadSettings||{},uploadMode:r.uploadMode||"independent",analysisStarted:r.analysisStarted||0,analysisError:r.analysisError||"",name:r.name,description:r.description||"",tags,classification:classify(tags),projectNames:r.projectNames||[r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组"],projectIds:r.projectIds||[r.projectId].filter(Boolean),projectId:r.projectId||"",projectName:r.projectName||({"PRJ-001":"森林伙伴计划","PRJ-002":"东方与自然叙事","PRJ-003":"未来航行档案"}[r.projectId])||"未分组",generationPrompt:r.generationPrompt||"",groupingMode:r.groupingMode||((r.projectName&&r.projectName!=="未分组")?"manual":"ai"),namingMode:r.namingMode||"original",width:r.width||0,height:r.height||0,analysisStatus:r.analysisStatus||"",analysisResult:r.analysisResult,analysisLocks:r.analysisLocks||[],visualHash:r.visualHash||"",revision:row.revision,createdAt:row.created_at,deletedAt:row.deleted_at,purgePending:!!r.purgePending,imageUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision,thumbnailUrl:"/api/assets/"+id+"/preview?v="+row.id+"&r="+row.revision+(r.hasThumbnail?"&size=thumb":""),downloadUrl:"/api/assets/"+id+"/download?v="+row.id,filename:row.filename,size:row.size};
 }
-function classify(tags){return Object.fromEntries(dimensions().map(d=>[d,tags.find(t=>t.dimension===d)?.name||"未标注"]))}
+function classify(tags){return Object.fromEntries(dimensions().map(d=>[d,(d==="style"?styles.primary(tags):tags.find(t=>t.dimension===d)?.name)||"未标注"]))}
 function signature(bytes){if(bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10)return "image/png";if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return "image/jpeg";if(String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP")return "image/webp";return ""}
 function imageDimensions(b,mime){
  const d=new DataView(b.buffer,b.byteOffset,b.byteLength);let w=0,h=0;
@@ -141,7 +180,7 @@ async function upload(request,env,owner,ctx){
  const thumbnail=form.get("thumbnail");let thumbnailBytes=null;if(thumbnail instanceof File){if(!thumbnail.size||thumbnail.size>512*1024)throw new HttpError(400,"缩略图无效");thumbnailBytes=await thumbnail.arrayBuffer();if(signature(new Uint8Array(thumbnailBytes))!=="image/jpeg")throw new HttpError(400,"缩略图必须为JPEG")}
  const mode=String(form.get("namingMode")||"original");if(!["original","custom","ai"].includes(mode))throw new HttpError(400,"命名方式无效");
  const filename=file.name.replace(/[\x00-\x1f/\\]/g,"_").slice(0,180),name=mode==="custom"?textValue(String(form.get("name")||""),80):textValue(filename,180);
- let requestedTags=[];try{requestedTags=JSON.parse(String(form.get("tags")||"[]"))}catch{throw new HttpError(400,"手动标签格式无效")}const tags=await canonicalTags(env,requestedTags,"manual",owner);
+ let requestedTags=[];try{requestedTags=JSON.parse(String(form.get("tags")||"[]"))}catch{throw new HttpError(400,"手动标签格式无效")}const tags=await canonicalTags(env,requestedTags,"manual",owner);checkStyleSelection(tags);
  const requestedGrouping=form.get("groupingMode"),requestedProject=String(form.get("projectName")||"未分组");const groupingMode=requestedGrouping==="manual"||(!requestedGrouping&&requestedProject!=="未分组")?"manual":"ai";const p=uploadDraft?{name:groupingMode==="ai"?"未分组":clean(requestedProject)}:await project(env,owner,groupingMode==="ai"?"未分组":String(form.get("projectName")||"未分组"));
  let names;try{names=JSON.parse(String(form.get("projectNames")||"null"))}catch{throw new HttpError(400,"灵感集格式无效")}const groups=await (uploadDraft?draftMemberships:memberships)(env,owner,groupingMode==="manual"?(names||[p.name]):[p.name]);
  const id=crypto.randomUUID(),originalKey="originals/"+id,previewKey="previews/"+id,date=new Date().toISOString();
@@ -181,6 +220,7 @@ async function commitRole(env,row,role,owner){
 async function saveRole(env,row,input,owner){
  if(!input||input.identity!==row.id||input.revision!==row.revision)throw new HttpError(409,"素材已变化，请刷新");
  const tags=await canonicalTags(env,input.tags||[], "manual",owner),groups=await (JSON.parse(row.body).uploadDraft?draftMemberships:memberships)(env,owner,input.projectNames||[input.projectName||"未分组"]);
+ checkStyleSelection(tags);
  const role={...JSON.parse(row.body),groupingMode:input.groupingMode==="ai"?"ai":"manual",tags,classification:classify(tags),name:textValue(input.name,180),description:typeof input.description==="string"?input.description.slice(0,1200):"",generationPrompt:typeof input.generationPrompt==="string"?input.generationPrompt.slice(0,12000):"",...groups,namingMode:"custom"};
  if(input.analysisLocks!==undefined)role.analysisLocks=fieldLocks(input.analysisLocks);
  const main=await collectionMain(env,role,owner);if(main){Object.assign(role,await (role.uploadDraft?draftMemberships:memberships)(env,owner,main.projectNames||[main.projectName]));role.groupingMode="manual"}
@@ -280,14 +320,29 @@ function validatedAnalysis(parsed){
   if(typeof d.uncertain!=="boolean")fail(spec.id+".uncertain 应为布尔值 true/false，实际为"+actual(d.uncertain));
   for(const field of ["secondary","evidence"]){if(!Array.isArray(d[field]))fail(spec.id+"."+field+" 应为字符串数组，实际为"+actual(d[field]));if(d[field].some(v=>typeof v!=="string"))fail(spec.id+"."+field+" 数组中的每一项必须是字符串")}
   if(Array.isArray(d.primary)&&(d.primary.length<1||d.primary.length>2||d.primary.some(v=>typeof v!=="string"||!v.trim()||["unknown","not_applicable"].includes(v))))fail(spec.id+".primary 数组必须为1至2个可见标签");
-  const primary=Array.isArray(d.primary)?strings(d.primary,2):text(d.primary,40);if(!primary?.length||Array.isArray(primary)&&spec.id!=="vibe")fail();
+  let primary=Array.isArray(d.primary)?strings(d.primary,2):text(d.primary,40);if(!primary?.length||Array.isArray(primary)&&spec.id!=="vibe")fail();
   const shape=ANALYSIS_SCHEMA.properties.dimensions.properties[spec.id];
-  if(d.secondary.length>shape.properties.secondary.maxItems||d.evidence.length>shape.properties.evidence.maxItems)fail(spec.id+" 的辅助标签或证据数量超过上限");
+  if(d.secondary.length>(spec.id==="style"?5:spec.id==="subject"?6:shape.properties.secondary.maxItems)||d.evidence.length>shape.properties.evidence.maxItems)fail(spec.id+" 的辅助标签或证据数量超过上限");
   if(d.secondary.some(v=>["unknown","not_applicable"].includes(v.trim())))fail(spec.id+".secondary 不能包含未知或不适用标记");
-  const evidence=strings(d.evidence,12),secondary=strings(d.secondary,12);
+  const evidence=strings(d.evidence,12);let secondary=strings(d.secondary,12);
   const sentinel=primary==="unknown"||primary==="not_applicable";
   if(sentinel){if(secondary.length||primary==="unknown"&&(d.confidence!==0||!d.uncertain)||primary==="not_applicable"&&(d.confidence!==1||d.uncertain))fail();if(primary==="unknown")missing.push(spec.id)}
   else if(d.confidence>=.65&&!evidence.length)throw new HttpError(502,"模型标签缺少视觉判断依据，请重试");
+  if(spec.id==="style"&&!sentinel){
+   ({primary,secondary}=normalizeModelStyle(primary,secondary));
+  }
+  if(spec.id==="subject"&&!sentinel){
+   // Legacy desktop connectors may still return a character and up to six extra terms.
+   const {aliases}=SEED.taxonomy.find(d=>d.id==="theme");
+   const terms=[primary,...secondary];
+   primary=terms.find(n=>spec.primaryOptions.includes(n))||terms.map(n=>aliases[n]).find(n=>spec.primaryOptions.includes(n));
+   secondary=[];
+   if(!primary){
+    result.subject={primary:"unknown",secondary,confidence:0,evidence,uncertain:true,status:"unknown"};
+    missing.push("subject");
+    continue;
+   }
+  }
   const names=sentinel?[]:[...new Set([...(Array.isArray(primary)?primary:[primary]),...secondary].map(n=>synonyms[n]||n))];
   if(names.length>spec.limit||names.some(n=>n.length>40||/[<>\x00-\x1f]/.test(n)))fail();
   result[spec.id]={primary:Array.isArray(primary)?primary.map(n=>synonyms[n]||n):synonyms[primary]||primary,secondary:secondary.map(n=>synonyms[n]||n),confidence:d.confidence,evidence,uncertain:d.uncertain,status:sentinel?primary:d.confidence>=.85?"confirmed":d.confidence>=.65?"candidate":"omit"};
@@ -339,8 +394,9 @@ async function analyze(env,row,owner,options={}){
 
 async function saveAnalysis(env,row,owner,parsed,source,options={}){
  const saved=JSON.parse(row.body),analysis=validatedAnalysis(parsed),main=await collectionMain(env,JSON.parse(row.body),owner);
-  const candidates=await canonicalTags(env,analysis.tags,"ai",owner),accepted=candidates.map(t=>({...t,...Object.fromEntries(Object.entries(analysis.tags.find(p=>p.dimension===t.dimension&&normalize(p.name)===normalize(t.name))||{}).filter(([k])=>["confidence","evidence","status","primary"].includes(k)))}));
-  const existing=(saved.tags||[]).filter(t=>dimensions().includes(t.dimension)&&t.source!=="ai"),merged=main&&!options.preview&&!options.fields?accepted:[...existing,...accepted.filter(t=>!existing.some(e=>e.dimension===t.dimension&&normalize(e.name)===normalize(t.name)))];if(merged.length>120)throw new HttpError(400,"合并后标签超过120个");
+  const candidates=await canonicalTags(env,analysis.tags,"ai",owner),chosenStyle=styles.primary(candidates);
+  const accepted=candidates.filter(t=>t.dimension!=="style"||!chosenStyle||t.groupName===chosenStyle).map(t=>({...t,...Object.fromEntries(Object.entries(analysis.tags.find(p=>p.dimension===t.dimension&&normalize(p.name)===normalize(t.name))||{}).filter(([k])=>["confidence","evidence","status","primary"].includes(k)))}));
+  const existing=(saved.tags||[]).filter(t=>dimensions().includes(t.dimension)&&t.source!=="ai"),merged=main&&!options.preview&&!options.fields?accepted:mergeAnalysisTags(existing,accepted);if(merged.length>120)throw new HttpError(400,"合并后标签超过120个");
   const shortName=typeof parsed.shortName==="string"?parsed.shortName.trim():"";
   if(saved.namingMode==="ai"&&!(saved.analysisLocks||[]).includes("name")&&!/^[\u3400-\u9fff]{1,4}$/.test(shortName))throw new HttpError(502,"模型命名须为1至4个汉字，原素材名已保留，可重试");
   const generatedPrompt=typeof parsed.imagePrompt==="string"&&/[\u3400-\u9fff]/.test(parsed.imagePrompt)?parsed.imagePrompt.trim().slice(0,12000):chinesePrompt(analysis);

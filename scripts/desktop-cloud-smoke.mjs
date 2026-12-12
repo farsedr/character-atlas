@@ -176,6 +176,25 @@ async function exercise() {
   const browser=new BrowserWindow({show:true,width:900,height:700,webPreferences:{session:browserSession,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
   await browser.loadURL(cloud+'/');
   await Promise.all([login(desktop,same),login(browser,same)]);
+  for(const win of [desktop,browser]){
+   const layout=await run(win,`(()=>{
+    const filters=document.querySelector('#filters'),rows=new Map();
+    for(const button of filters.querySelectorAll('.filter-trigger')){
+     const {top,left,right,width}=button.getBoundingClientRect();
+     const row=rows.get(top)||[];
+     row.push({left,right,width});
+     rows.set(top,row);
+    }
+    return {wide:innerWidth>1040,rows:[...rows.values()],overflow:filters.scrollWidth>filters.clientWidth+1};
+   })()`);
+   assert.deepEqual(layout.rows.map(row=>row.length),layout.wide?[4,5]:[2,2,2,3]);
+   assert(!layout.overflow);
+   for(const row of layout.rows){
+    assert(row.every((button,i)=>button.width>0&&(!i||button.left>=row[i-1].right)));
+    assert(Math.abs(row[0].left-layout.rows[0][0].left)<1&&Math.abs(row.at(-1).right-layout.rows[0].at(-1).right)<1);
+   }
+   console.log('PASS: aligned filter rows',layout.rows.map(row=>row.length));
+  }
   const [a,b]=await Promise.all([desktopSession,browserSession].map(s=>s.cookies.get({url:cloud,name:'__Host-atlas'})));
   assert(a[0]?.value&&b[0]?.value&&a[0].value!==b[0].value,'independent sessions required');
   const vis=await Promise.all([desktop,browser].map(w=>run(w,'document.visibilityState')));

@@ -3,7 +3,7 @@ export const RULE_FILES={base:['skills/image-analysis-taxonomy/SKILL.md','skills
 export function outputSchema(taxonomy){
  const text={type:'string'},list={type:'array',items:text},score={type:'number',minimum:0,maximum:1};
  const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
- const dims=Object.fromEntries(taxonomy.dimensions.map(d=>[d.id,object({primary:d.id==='vibe'?{anyOf:[text,{type:'array',items:text,minItems:1,maxItems:2}]}:text,secondary:{...list,maxItems:d.limit-1},confidence:score,evidence:{...list,maxItems:12},uncertain:{type:'boolean'},...(d.id==='color'?{dominant_colors:{...list,maxItems:8}}:{})})]));
+ const dims=Object.fromEntries(taxonomy.dimensions.map(d=>[d.id,object({primary:d.primaryOptions?{...text,enum:[...d.primaryOptions,'unknown','not_applicable']}:d.id==='vibe'?{anyOf:[text,{type:'array',items:text,minItems:1,maxItems:2}]}:text,secondary:{...list,maxItems:d.limit-1},confidence:score,evidence:{...list,maxItems:12},uncertain:{type:'boolean'},...(d.id==='color'?{dominant_colors:{...list,maxItems:8}}:{})})]));
  return object({taxonomy_version:{type:'string',enum:[taxonomy.version]},shortName:text,imagePrompt:text,collectionName:text,collectionNames:{...list,maxItems:10},summary:text,primary_subject:text,secondary_subjects:list,dimensions:object(dims),analysis_quality:object({confidence_overall:score,visible_evidence:list,uncertain_points:list,conflicting_tags:list,missing_dimensions:list,proposed_tags:{type:'array',maxItems:24,items:object({dimension:{type:'string',enum:taxonomy.dimensions.map(d=>d.id)},tag:text,reason:text})}})});
 }
 export function composeAnalysisPrompt(rules,taxonomy,custom='',collections=[],reference=''){

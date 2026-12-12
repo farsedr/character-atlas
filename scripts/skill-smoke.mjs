@@ -4,6 +4,22 @@ import {RULE_FILES,outputSchema,composeAnalysisPrompt} from './analysis-contract
 const read=p=>fs.readFileSync(p,'utf8'),taxonomy=JSON.parse(read('skills/image-analysis-taxonomy/taxonomy.json'));
 const schema=outputSchema(taxonomy),rules={base:RULE_FILES.base.map(read).join('\n'),contract:read(RULE_FILES.contract)};
 assert.deepEqual(JSON.parse(read('skills/image-analysis-taxonomy/schema/output.schema.json')),schema);
+const style=taxonomy.dimensions.find(t=>t.id==='style');
+const seed=JSON.parse(read('public/data.js').replace(/^const ATLAS = /,'').trim().replace(/;$/,'')).taxonomy.find(d=>d.id==='style');
+assert.deepEqual(seed.groups.map(g=>g.name),style.primaryOptions);
+assert.deepEqual(seed.groups.flatMap(g=>g.values),style.tags);
+assert.equal(new Set(style.tags).size,48);
+assert.equal(schema.properties.dimensions.properties.style.properties.secondary.maxItems,3);
+assert.deepEqual(schema.properties.dimensions.properties.style.properties.primary.enum,[...style.primaryOptions,'unknown','not_applicable']);
+const theme=JSON.parse(read('public/data.js').replace(/^const ATLAS = /,'').trim().replace(/;$/,'')).taxonomy.find(d=>d.id==='theme');
+const subject=taxonomy.dimensions.find(d=>d.id==='subject');
+assert.equal(theme.groups.length,6);
+assert(theme.groups.every(g=>g.values.length===4));
+assert.deepEqual(theme.groups.flatMap(g=>g.values),subject.tags);
+assert.equal(new Set(subject.tags).size,24);
+assert(Object.values(theme.aliases).every(name=>subject.tags.includes(name)));
+assert.deepEqual(subject.tags,subject.primaryOptions);
+assert.equal(schema.properties.dimensions.properties.subject.properties.secondary.maxItems,0);
 const built=read('dist/server/index.js');
 for(const [name,value]of [['ANALYSIS_SCHEMA',schema],['ANALYSIS_RULES',rules]]){const prefix='const '+name+'=',start=built.indexOf(prefix)+prefix.length;assert.deepEqual(JSON.parse(built.slice(start,built.indexOf(';\n',start))),value)}
 const prompt=composeAnalysisPrompt(rules,taxonomy,'custom-marker',['东方古风'],'collection-reference');

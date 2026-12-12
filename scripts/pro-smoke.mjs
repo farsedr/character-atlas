@@ -24,6 +24,11 @@ const output={taxonomy_version:'1.0.0',summary:'全新的模型描述',shortName
 output.dimensions.material={primary:'金属',secondary:[],confidence:.9,evidence:['反光表面'],uncertain:false};
 const source={model:'gpt-6-luna',reasoning:'low'},analysisPath=r=>'/api/assets/'+r.id+'/analysis-result?v='+r.identity;
 // Cross-provider output compatibility and rejection of malformed visual assertions.
+const styleOutput=structuredClone(output);
+styleOutput.dimensions.style={primary:'半写实风',secondary:['厚涂','数字厚涂','仙侠'],confidence:.94,evidence:['写实明暗与理想化五官'],uncertain:false};
+const styleProposal=(await ok(analysisPath(second),{...ref(second),result:styleOutput,...source,preview:true})).proposal;
+assert.deepEqual(styleProposal.analysisResult.dimensions.style.secondary,['数字厚涂']);
+assert.deepEqual(styleProposal.tags.filter(t=>t.dimension==='style').map(t=>t.name),['半写实风','数字厚涂']);
 const colorOutput=structuredClone(output);colorOutput.dimensions.color={primary:'冷色调',secondary:[],confidence:.9,evidence:['冷色调：画面以蓝色为主'],uncertain:false,dominant_colors:['蓝色']};
 const colorReview=await ok(analysisPath(main),{...ref(main),result:colorOutput,...source,preview:true});assert.deepEqual(colorReview.proposal.analysisResult.dimensions.color.dominant_colors,['蓝色']);
 for(const change of [r=>r.dimensions.vibe.primary=['清冷','高贵','神秘'],r=>r.dimensions.vibe.primary=['unknown'],r=>r.dimensions.material.secondary=['unknown'],r=>r.dimensions.color.dominant_colors='蓝色',r=>delete r.dimensions.material]){const bad=structuredClone(colorOutput);change(bad);assert.equal((await call(analysisPath(main),{...ref(main),result:bad,...source,preview:true})).status,502)}

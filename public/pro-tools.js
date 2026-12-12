@@ -38,8 +38,8 @@ function batchEditDialog(){
  const roles=state.roles.filter(r=>state.selected.has(r.identity));if(!roles.length)return;
  if(roles.length>50){toast('每批最多编辑50张，请减少选择');return}
  state.editTags=[];
- modal('批量编辑 · '+roles.length+' 张','<p class="form-note">作用于本页选中的主素材。修改灵感集会同步其集合；标签只修改所选图片。重新分析会消耗所选模型额度。</p><label>操作<select id="batchAction"><option value="addTags">添加标签</option><option value="removeTags">移除标签</option><option value="addProjects">追加灵感集</option><option value="replaceProjects">替换灵感集</option><option value="analyze">重新分析</option></select></label><div id="batchTags"><div id="editTags" class="editor-tags"></div>'+tagAdder()+'</div><div id="batchProjects" hidden>'+projectPicker('batchProjectPicker')+'</div><div id="batchAnalysis" hidden>'+analysisModelSelect('batchAnalysisModel')+'<p class="form-note">按顺序分析每张素材，成功后应用下面勾选字段；锁定字段及手动标签保留。取消会在当前图片完成后停止，已完成项保留。</p><div class="pro-field-options">'+Object.entries(analysisFieldNames).map(([key,name])=>'<label class="check"><input type="checkbox" data-batch-analysis-field="'+key+'" '+(key==='tags'?'checked':'')+'>'+name+'</label>').join('')+'</div></div><p id="batchSummary" role="status"></p><p id="formError" class="error"></p><div class="dialog-actions"><button id="batchRun">确认执行</button><button id="batchStop" hidden>停止后续分析</button></div><div id="batchResults"></div>');
- wireTagOptions();const commit=wireManualTags('#formError');wireProjects('batchProjectPicker');let stopped=false;
+ modal('批量编辑 · '+roles.length+' 张','<p class="form-note">作用于本页选中的主素材。修改灵感集会同步其集合；标签只修改所选图片。添加不同画风会替换原画风及其细分标签。移除时只选大类会移除整组，选细分则仅移除对应细分。重新分析会消耗所选模型额度。</p><label>操作<select id="batchAction"><option value="addTags">添加标签</option><option value="removeTags">移除标签</option><option value="addProjects">追加灵感集</option><option value="replaceProjects">替换灵感集</option><option value="analyze">重新分析</option></select></label><div id="batchTags"><div id="editTags" class="editor-tags"></div>'+tagAdder()+'</div><div id="batchProjects" hidden>'+projectPicker('batchProjectPicker')+'</div><div id="batchAnalysis" hidden>'+analysisModelSelect('batchAnalysisModel')+'<p class="form-note">按顺序分析每张素材，成功后应用下面勾选字段；锁定字段及手动标签保留。取消会在当前图片完成后停止，已完成项保留。</p><div class="pro-field-options">'+Object.entries(analysisFieldNames).map(([key,name])=>'<label class="check"><input type="checkbox" data-batch-analysis-field="'+key+'" '+(key==='tags'?'checked':'')+'>'+name+'</label>').join('')+'</div></div><p id="batchSummary" role="status"></p><p id="formError" class="error"></p><div class="dialog-actions"><button id="batchRun">确认执行</button><button id="batchStop" hidden>停止后续分析</button></div><div id="batchResults"></div>');
+ const commit=wireManualTags('#formError');wireProjects('batchProjectPicker');let stopped=false;
  const change=()=>{const action=$('#batchAction').value;$('#batchTags').hidden=!action.endsWith('Tags');$('#batchProjects').hidden=!action.endsWith('Projects');$('#batchAnalysis').hidden=action!=='analyze';$('#batchSummary').textContent='将对 '+roles.length+' 张素材执行“'+$('#batchAction').selectedOptions[0].textContent+'”'+(action==='replaceProjects'?'，原灵感集将被替换':'')};$('#batchAction').onchange=change;change();
  $('#batchStop').onclick=()=>{stopped=true;$('#batchStop').disabled=true};
  $('#batchRun').onclick=async()=>{const action=$('#batchAction').value;if(action.endsWith('Tags')&&!commit())return;const fields=[...document.querySelectorAll('[data-batch-analysis-field]:checked')].map(el=>el.dataset.batchAnalysisField);if(action==='analyze'&&(!canAnalyze()||!fields.length)){$('#formError').textContent='请连接模型并选择要应用的字段';return}const tags=state.editTags.map(t=>({...t})),projects=selectedProjects('batchProjectPicker'),choice=$('#batchAnalysisModel')?.value,button=$('#batchRun');button.disabled=true;$('#batchAction').disabled=true;$('#formError').textContent='';let succeeded=0,failed=0;
@@ -147,7 +147,7 @@ async function backupFingerprint(file) {
  return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
 }
 
-async function downloadPagedLibraryBackup(progress, signal) {
+async function downloadPagedLibraryBackup(progress, signal, offerDownload, direct=false) {
  const filename='atlas-library-'+new Date().toISOString().replace(/:/g,'-')+'.atlas';
  const owner=state.user.id, session=uploadSession;
  const options={method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'X-Atlas-Owner':owner}};
@@ -163,29 +163,40 @@ async function downloadPagedLibraryBackup(progress, signal) {
  async function write(part){if(file)await file.write(part);else blobParts.push(part)}
  const signature=async text=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))));
  try{
-  if(typeof window.showSaveFilePicker==='function'){
+  if(!direct && !window.atlasDesktop && typeof window.showSaveFilePicker==='function'){
    let handle;
    try { handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'素材库完整备份',accept:{'application/octet-stream':['.atlas']}}]}); }
-   catch(error) { if(error.name!=='SecurityError')throw error; }
+   catch(error) {
+    // Respect cancellation. Some Chromium hosts expose an unusable picker.
+    if(error.name==='AbortError')throw error;
+   }
    if(handle)file=await handle.createWritable();
   }
+  signal.throwIfAborted();
+  progress.textContent=file?'正在读取素材清单…':'正在读取素材清单，校验完成后可保存文件。';
   const header=await (await request({part:'header'})).text();
   const meta=JSON.parse(header);if(meta.format!=='atlas-library-backup'||meta.version!==1||!header.endsWith('\n'))throw new Error('备份头信息无效');
   const rows=await index();await write(header);
   let after='',count=0;
   for(const [id,revision] of rows){
+   progress.textContent='正在读取并校验第 '+(count+1)+' / '+rows.length+' 张'+(file?'':'，完成后可保存文件');
    const response=await request({part:'record',after,id,revision:String(revision)});
    const blob=await response.blob(),text=await blob.text(),item=JSON.parse(text);
    if(!text.endsWith('\n')||item.data?.identity!==id||item.checksum!==await signature(JSON.stringify(item.data)))throw new Error('素材文件校验失败');
    await write(blob);after=id;count++;progress.textContent='已校验 '+count+' / '+rows.length+' 张';
   }
+  progress.textContent='正在核对备份清单…';
   const finalHeader=await (await request({part:'header'})).text(), finalIndex=await index();
   if(finalHeader!==header||JSON.stringify(finalIndex)!==JSON.stringify(rows))throw new Error('导出期间素材已变化，请重新下载');
   signal.throwIfAborted();if(session.signal.aborted||state.user?.id!==owner)throw new Error('账号已变化');
   await write(JSON.stringify({end:true,count})+'\n');
   if(file){await file.close();file=null}else{
-   const href=URL.createObjectURL(new Blob(blobParts,{type:'application/x-ndjson'}));
-   const link=document.createElement('a');link.href=href;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
+   signal.throwIfAborted();
+   if(session.signal.aborted || state.user?.id!==owner)throw new Error('账号已变化');
+   const href=URL.createObjectURL(new Blob(blobParts,{type:'application/octet-stream'}));
+   const link=document.createElement('a');link.href=href;link.download=filename;
+   if(offerDownload)offerDownload(link,count);
+   else {link.click();setTimeout(()=>URL.revokeObjectURL(href),60000)}
   }
   return count;
  }finally{if(file)await file.abort().catch(()=>{})}
@@ -241,30 +252,66 @@ async function libraryBackupDialog(){
  const input=$('#importLibraryBackup'),progress=$('#backupProgress'),errorBox=$('#backupError'),close=$('#closeModal');
  const statusReady=globalThis.showBaiduStorageRequirement?.(input.closest('label'),'backup');
  const exportButton=$('#exportLibraryBackup');
+ const direct=document.createElement('button');
+ direct.type='button';direct.textContent='普通下载';
+ direct.hidden=!!window.atlasDesktop||typeof window.showSaveFilePicker!=='function';
+ exportButton.after(direct);
+ const owner=state.user?.id,session=uploadSession,dialog=input.closest('dialog');
+ let available;
+ function releaseDownload(){
+  if(!available)return;
+  const link=available;
+  available=null;link.remove();
+  // Keep a just-started native download alive while its save dialog opens.
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+  session.signal.removeEventListener('abort',releaseDownload);
+  dialog?.removeEventListener('close',releaseDownload);
+ }
+ function offerDownload(link,count){
+  checkBackupOwner(owner,session);
+  if(!progress.isConnected||!dialog?.open){URL.revokeObjectURL(link.href);return}
+  available=link;link.className='backup-download';link.textContent='保存备份文件（.atlas）';
+  link.onclick=e=>{if(session.signal.aborted||state.user?.id!==owner)e.preventDefault()};
+  progress.after(link);
+  session.signal.addEventListener('abort',releaseDownload,{once:true});
+  dialog.addEventListener('close',releaseDownload,{once:true});
+  progress.textContent='已校验 '+count+' 张。若未弹出保存窗口，请查看下载记录或点击下方链接。';
+  link.click();
+ }
  if(statusReady){
-  exportButton.disabled=true;
+  exportButton.disabled=direct.disabled=true;
+  progress.textContent='正在检查网盘连接…';
   statusReady.then(()=>{
+   progress.textContent='';
    if(!exportButton.isConnected)return;
    if(!backgroundBaidu){errorBox.textContent='无法读取存储状态，请重新打开素材备份。';return;}
-   exportButton.disabled=backgroundBaidu.primaryStorage==='baidu'&&backgroundBaidu.connection?.status!=='connected';
+   exportButton.disabled=direct.disabled=backgroundBaidu.primaryStorage==='baidu'&&backgroundBaidu.connection?.status!=='connected';
   });
  }
- exportButton.onclick=async()=>{
-  if(close.disabled)return;
+ exportButton.onclick=direct.onclick=async event=>{
+  if(close.disabled||exportButton.disabled||session.signal.aborted||state.user?.id!==owner)return;
+  releaseDownload();
   if(backgroundBaidu?.primaryStorage!=='baidu'){
    const link=document.createElement('a');link.href='/api/library/backup';link.download='atlas-library.atlas';link.click();return;
   }
-  const run=new AbortController(),stop=()=>run.abort(),session=uploadSession;
+  const run=new AbortController(),stop=()=>run.abort();
+  dialog?.addEventListener('close',stop,{once:true});
   const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消导出';cancel.onclick=stop;progress.before(cancel);
   session.signal.addEventListener('abort',stop,{once:true});
-  exportButton.disabled=true;input.disabled=true;close.disabled=true;errorBox.textContent='';progress.textContent='正在准备备份…';
-  try{const count=await downloadPagedLibraryBackup(progress,run.signal);progress.textContent='已导出 '+count+' 张';}
-  catch(error){progress.textContent='';if(error.name==='AbortError')progress.textContent='导出已取消';else errorBox.textContent=error.message;}
-  finally{session.signal.removeEventListener('abort',stop);cancel.remove();exportButton.disabled=false;input.disabled=false;close.disabled=false;}
+  exportButton.disabled=direct.disabled=input.disabled=close.disabled=true;
+  errorBox.textContent='';progress.textContent='正在准备备份…';
+  try{
+   const count=await downloadPagedLibraryBackup(progress,run.signal,offerDownload,event.currentTarget===direct);
+   if(!available)progress.textContent='已保存 '+count+' 张';
+  }catch(error){
+   if(error.name==='AbortError')progress.textContent='导出已取消';
+   else errorBox.textContent='导出失败。'+error.message+(direct.hidden?'':' 可尝试普通下载。');
+  }finally{
+   session.signal.removeEventListener('abort',stop);dialog?.removeEventListener('close',stop);
+   cancel.remove();exportButton.disabled=direct.disabled=input.disabled=close.disabled=false;
+  }
  };
- const owner=state.user?.id,session=uploadSession;
  const discard=document.createElement('button'),again=document.createElement('button'),resume=document.createElement('button');
- const dialog=input.closest('dialog');
  resume.type='button';resume.textContent='继续迁移';resume.hidden=true;
  discard.textContent='放弃并清理此批暂存';again.textContent='另导入一份独立副本';
  discard.hidden=true;again.hidden=true;progress.after(resume,discard,again);
@@ -336,7 +383,7 @@ async function libraryBackupDialog(){
  input.onchange=()=>importFile(input.files[0]);
  async function importFile(file){
   if(!file||running||close.disabled)return;
-  releaseFile();running=true;abandon=false;batch='';key='';
+  releaseDownload();releaseFile();running=true;abandon=false;batch='';key='';
   input.disabled=true;close.disabled=true;discard.hidden=true;again.hidden=true;
   discard.disabled=false;errorBox.textContent='';progress.textContent='正在核对备份文件。';
   let reader,count=0,acknowledged=0,ended=false,metadata=null,pending='',rawRecords=false;

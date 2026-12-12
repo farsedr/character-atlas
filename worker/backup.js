@@ -1,6 +1,6 @@
 const BACKUP_FIELDS=['name','description','tags','projectNames','projectName','generationPrompt','namingMode','groupingMode','width','height','analysisStatus','analysisResult','analysisLocks','visualHash','contentHash','relatedAssetIdentity','deletedWithMain','previewSize','hasThumbnail','thumbnailSize'];
 async function restoreBackupTags(env, tags, owner){
- const canonical = await canonicalTags(env, tags, 'manual', owner);
+ const canonical = await canonicalTags(env, tags, 'manual', owner, undefined, true);
  const originals = new Map();
  const key = tag => tag.dimension + ':' + normalize(tag.name);
  for(const tag of tags){
@@ -273,7 +273,7 @@ async function finishBackupImport(env,owner,b,retries=2) {
  if(metadata.labels.length){
   const known=await tagRegistry(env,owner),createdAt=new Date().toISOString();
   for(let i=0;i<metadata.labels.length;i+=100){
-   const tags=await canonicalTags(env,metadata.labels.slice(i,i+100),'manual',owner,known);
+   const tags=await canonicalTags(env,metadata.labels.slice(i,i+100),'manual',owner,known,true);
    const rows=tags.map(t=>[owner+'|'+t.dimension+':'+normalize(t.name),t.dimension,t.name,t.source,tagGroup(SEED.taxonomy,t)]);
    // A single bound JSON array stays below D1's parameter limit and preserves first-insert order.
    statements.push(query(env,"INSERT OR IGNORE INTO atlas_labels(key,dimension,name,source,created_at,owner_id,group_name) SELECT value->>0,value->>1,value->>2,value->>3,?,?,value->>4 FROM json_each(?) ORDER BY key",createdAt,owner,JSON.stringify(rows)));

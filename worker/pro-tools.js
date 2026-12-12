@@ -44,7 +44,25 @@ async function batchEdit(request,env,owner){
  const tags=b.action.endsWith('Tags')?await canonicalTags(env,b.tags,'manual',owner):null;
  if(tags&&!tags.length)throw new HttpError(400,'请添加要修改的标签');
  if(!tags&&(!Array.isArray(b.projectNames)||!b.projectNames.length))throw new HttpError(400,'请选择灵感集');
- const changes=[];for(const row of rows){const role=JSON.parse(row.body);if(tags){const keys=new Set(tags.map(t=>t.dimension+':'+normalize(t.name)));role.tags=b.action==='addTags'?[...(role.tags||[]).filter(t=>!keys.has(t.dimension+':'+normalize(t.name))),...tags]:(role.tags||[]).filter(t=>!keys.has(t.dimension+':'+normalize(t.name)));if(role.tags.length>120)throw new HttpError(400,'合并后标签超过120个');}else{Object.assign(role,await memberships(env,owner,b.action==='addProjects'?[...new Set([...(role.projectNames||[role.projectName||'未分组']),...b.projectNames])]:b.projectNames));role.groupingMode='manual'}changes.push({row,role})}
+ const changes=[];for(const row of rows){const role=JSON.parse(row.body);if(tags){
+  const keys=new Set(tags.map(t=>t.dimension+':'+normalize(t.name)));
+  const family=styles.primary(tags),oldFamily=styles.primary(role.tags||[]);
+  const adding=b.action==='addTags',detailOnly=styles.details(tags).length>0;
+  const retained=(role.tags||[]).filter(t=>{
+   if(t.dimension==='style'&&family){
+    if(adding&&family!==oldFamily)return false;
+    if(!adding){
+     if(family!==oldFamily)return true;
+     if(!detailOnly)return false;
+     if(t.name===family)return true;
+    }
+   }
+   return !keys.has(t.dimension+':'+normalize(t.name));
+  });
+  role.tags=adding?[...retained,...tags]:retained;
+  checkStyleSelection(role.tags);
+  role.classification=classify(role.tags);
+  if(role.tags.length>120)throw new HttpError(400,'合并后标签超过120个');}else{Object.assign(role,await memberships(env,owner,b.action==='addProjects'?[...new Set([...(role.projectNames||[role.projectName||'未分组']),...b.projectNames])]:b.projectNames));role.groupingMode='manual'}changes.push({row,role})}
  const statements=changes.map(({row})=>query(env,"SELECT CASE WHEN EXISTS(SELECT 1 FROM atlas_assets WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NULL AND COALESCE(json_extract(body,'$.uploadDraft'),0)=0 AND COALESCE(json_extract(body,'$.relatedAssetIdentity'),'')='') THEN 1 ELSE json('invalid') END",row.id,owner,row.revision));
  for(const {row,role}of changes){statements.push(query(env,'UPDATE atlas_assets SET body=?,revision=revision+1 WHERE id=? AND owner_id=? AND revision=?',JSON.stringify(role),row.id,owner,row.revision));if(!tags)statements.push(query(env,"UPDATE atlas_assets SET body=json_set(body,'$.projectNames',json(?),'$.projectIds',json(?),'$.projectName',?,'$.projectId',?,'$.groupingMode','manual'),revision=revision+1 WHERE owner_id=? AND json_extract(body,'$.relatedAssetIdentity')=?",JSON.stringify(role.projectNames),JSON.stringify(role.projectIds),role.projectName,role.projectId,owner,row.id))}
  try{await getDb(env).batch(statements)}catch{throw new HttpError(409,'所选素材已变化，本批未修改，请刷新重试')}

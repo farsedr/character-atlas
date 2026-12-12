@@ -1,7 +1,7 @@
 {
   "name": "material-gallery",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.2.0",
   "description": "拾光图鉴桌面版：云端素材库与视觉分析",
   "author": "Character Atlas",
   "main": "desktop/main.mjs",
@@ -12,7 +12,8 @@
     "test": "node scripts/upload-account-smoke.mjs && node scripts/upload-receipt-smoke.mjs && node scripts/backup-roundtrip-smoke.mjs && node scripts/backup-size-smoke.mjs && node scripts/backup-fidelity-smoke.mjs && node scripts/backup-paged-export-smoke.mjs && node scripts/backup-concurrency-smoke.mjs && node scripts/interaction-boundaries-smoke.mjs && node scripts/audit-fixes-smoke.mjs && node scripts/collection-name-smoke.mjs && node scripts/skill-smoke.mjs && node scripts/performance-smoke.mjs && node scripts/backup-ui-smoke.mjs && node scripts/pro-smoke.mjs && node scripts/smoke.mjs && node scripts/ui-smoke.mjs && node scripts/codex-smoke.mjs && node scripts/baidu-smoke.mjs && node scripts/baidu-media-smoke.mjs && node scripts/drive-readback-smoke.mjs",
     "preview": "node scripts/preview.mjs",
     "desktop": "electron .",
-    "desktop:build": "node node_modules/electron/install.js --no && electron-builder --win nsis portable --x64 --publish never --config.electronDist=node_modules/electron/dist",
+    "predesktop:build": "node scripts/check-desktop-identity.mjs",
+    "desktop:build": "node node_modules/electron/install.js --no && electron-builder --win nsis --x64 --publish never --config.electronDist=node_modules/electron/dist && electron-builder --win portable --x64 --publish never --prepackaged release/windows/installer/win-unpacked --config.directories.output=release/windows/portable",
     "desktop:test": "node scripts/cloud-refresh-smoke.mjs && node scripts/desktop-picker-smoke.mjs && node scripts/desktop-cloud-smoke.mjs"
   },
   "dependencies": {
@@ -28,12 +29,15 @@
   "build": {
     "appId": "com.characteratlas.desktop",
     "productName": "拾光图鉴",
+    "extraMetadata": {"version": "1.2", "shortVersionWindows": "1.2"},
+    "buildNumber": "0",
+    "buildVersion": "1.2",
     "asar": true,
-    "directories": {"output": "release/desktop-cloud-only"},
+    "directories": {"output": "release/windows/installer"},
     "files": ["desktop/main.mjs", "desktop/cloud-*.mjs", "desktop/upload-picker.mjs", "desktop/preload.cjs", "!node_modules/drizzle-orm{,/**}", "scripts/codex-connector.mjs", "scripts/local-models.mjs", "scripts/analysis-contract.mjs", "skills/**", "docs/DESKTOP-GUIDE.md", "public/icon-512.png", "public/cloud-refresh.js", "package.json"],
-    "win": {"icon": "public/icon-512.png", "target": ["nsis", "portable"], "signExecutable": false},
-    "nsis": {"oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "createStartMenuShortcut": true, "deleteAppDataOnUninstall": false, "artifactName": "Character-Atlas-Setup-${version}.exe"},
-    "portable": {"artifactName": "Character-Atlas-Portable-${version}.exe"}
+    "win": {"icon": "public/icon-512.png", "target": ["nsis"], "signExecutable": false},
+    "nsis": {"oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "createStartMenuShortcut": true, "deleteAppDataOnUninstall": false, "artifactName": "拾光图鉴.exe"},
+    "portable": {"artifactName": "拾光图鉴.exe"}
   },
   "overrides": {
     "esbuild": "$esbuild"

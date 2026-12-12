@@ -156,3 +156,42 @@ try {
  assert.equal(requests.length,0);assert.match(error(),/登录状态已变化/);
  console.log('PASS: partial-import retry, content-scoped resume, lost finish receipt, explicit duplicate and cancel, session isolation, and legacy cancellation recovery.');
 } finally {libraryUi.window.close()}
+
+const exportUi=new JSDOM('<dialog open><main></main></dialog>',{url:'https://local.test',runScripts:'outside-only'});
+try{
+ const w=exportUi.window,$=s=>w.document.querySelector(s);
+ const status={primaryStorage:'baidu',connection:{status:'connected'}};
+ Object.assign(w,{$,state:{user:{id:'owner'}},uploadSession:new w.AbortController(),backgroundBaidu:status,
+  api:async()=>({pending:[]}),showBaiduStorageRequirement:async()=>{},TextEncoder,Blob});
+ w.modal=(_,html)=>{$('main').innerHTML='<button id="closeModal"></button>'+html};
+ w.eval(libraryUiSource.slice(dialogStart,dialogEnd));
+ const clicks=[],revoked=[];
+ w.URL.createObjectURL=()=> 'blob:test';
+ w.URL.revokeObjectURL=href=>revoked.push(href);
+ w.setTimeout=fn=>queueMicrotask(fn);
+ w.HTMLAnchorElement.prototype.click=function(){assert(this.isConnected);clicks.push(this.download)};
+ let pickers=0;
+ w.showSaveFilePicker=async()=>{pickers++;throw new w.DOMException('unavailable','NotAllowedError')};
+ w.fetch=async url=>url.includes('part=header')?new Response('{"format":"atlas-library-backup","version":1}\n'):Response.json({rows:[]});
+ for(const desktop of [true,false]){
+  w.atlasDesktop=desktop;
+  await w.libraryBackupDialog();
+  const btn=$('#exportLibraryBackup');
+  assert(!btn.disabled);assert.equal(btn.nextElementSibling.hidden,desktop);
+  await btn.onclick({currentTarget:btn});
+  assert.match($('.backup-download').download,/\.atlas$/);
+  assert.match($('#backupProgress').textContent,/已校验/);
+  $('.backup-download').click();
+  $('dialog').dispatchEvent(new w.Event('close'));await Promise.resolve();
+  assert.equal($('.backup-download'),null);
+ }
+ assert.equal(pickers,1);assert.equal(clicks.length,4);assert.equal(revoked.length,2);
+ w.showSaveFilePicker=async()=>{throw new w.DOMException('cancelled','AbortError')};
+ await w.libraryBackupDialog();
+ const btn=$('#exportLibraryBackup');
+ await btn.onclick({currentTarget:btn});assert.equal(clicks.length,4);
+ assert.match($('#backupProgress').textContent,/取消/);
+ await btn.nextElementSibling.onclick({currentTarget:btn.nextElementSibling});assert.equal(clicks.length,5);
+ w.uploadSession.abort();assert.equal($('.backup-download'),null);
+ console.log('PASS: EXE and blocked picker use verified download link, cancellation, direct save and account cleanup.');
+}finally{exportUi.window.close()}

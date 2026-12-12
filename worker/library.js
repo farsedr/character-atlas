@@ -26,10 +26,27 @@ async function pagedLibrary(env,owner,url){
  const search=(url.searchParams.get("q")||"").slice(0,200),projectName=url.searchParams.get("project");
  if(projectName){where.push("(json_extract(body,'$.projectName')=? OR EXISTS(SELECT 1 FROM json_each(body,'$.projectNames') WHERE value=?))");args.push(projectName,projectName)}
  const match=[],matchArgs=[];
- if(search){match.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE(json_extract(body,'$.tags'),'')||' '||COALESCE(CASE WHEN display_number IS NOT NULL THEN printf('CHAR-%05d',display_number) END,'')) LIKE ? ESCAPE '\\')");matchArgs.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
+ if(search){match.push("(lower(json_extract(body,'$.name')||' '||filename||' '||COALESCE(json_extract(body,'$.description'),'')||' '||COALESCE(json_extract(body,'$.generationPrompt'),'')||' '||COALESCE(json_extract(body,'$.projectNames'),'')||' '||COALESCE((SELECT group_concat(json_extract(value,'$.name'),' ') FROM json_each(body,'$.tags')),'')||' '||COALESCE(CASE WHEN display_number IS NOT NULL THEN printf('CHAR-%05d',display_number) END,'')) LIKE ? ESCAPE '\\')");matchArgs.push("%"+search.toLowerCase().replace(/[\\%_]/g,"\\$&")+"%")}
+ if(search&&styles.canonical(search)!==search){
+  match[0]="("+match[0]+" OR EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')='style' AND json_extract(value,'$.name')=?))";
+  matchArgs.push(styles.canonical(search));
+ }
  let filters;try{filters=JSON.parse(url.searchParams.get("filters")||"{}")}catch{throw new HttpError(400,"筛选条件无效")}
  if(!filters||Array.isArray(filters)||typeof filters!=="object"||Object.keys(filters).length>24)throw new HttpError(400,"筛选条件无效");
- for(const [dim,value] of Object.entries(filters)){if(!value)continue;if(!dimensions().includes(dim)||typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");matchArgs.push(dim,value)}
+ for(const [key,value] of Object.entries(filters)){
+  if(!value)continue;
+  const dim=key==="styleDetail"?"style":key==="themeDetail"?"theme":key;
+  if(!dimensions().includes(dim)||typeof value!=="string"||value.length>40)throw new HttpError(400,"筛选条件无效");
+  if(dim==="theme"){
+   const spec=SEED.taxonomy.find(d=>d.id==="theme");
+   const group=key==="theme"&&spec.groups.some(g=>g.name===value);
+   match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') t WHERE json_extract(t.value,'$.dimension')='theme' AND (json_extract(t.value,'$.name') IN (SELECT value FROM json_each(?)) OR json_extract(t.value,'$.groupName')=?))");
+   matchArgs.push(JSON.stringify(themeFilterNames(spec,key,value)),group?value:null);
+   continue;
+  }
+  match.push("EXISTS(SELECT 1 FROM json_each(body,'$.tags') WHERE json_extract(value,'$.dimension')=? AND json_extract(value,'$.name')=?)");
+  matchArgs.push(dim,dim==="style"?styles.canonical(value):value);
+ }
  // Match all criteria on one image, then paginate by its visible collection cover.
  let prefix="",matchColumns="",bindings=args;
  if(match.length){
